@@ -7,6 +7,8 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2026년부터
 
 ### [⬇️ 설치 파일 내려받기](https://github.com/dreamworker0/moamail/releases/latest) · [📖 사용 설명서](docs/사용설명서.md)
 
+<p align="center"><img src="docs/images/settings.png" alt="모아메일 설정 창" width="620"></p>
+
 ---
 
 ## 이런 일을 합니다
@@ -25,6 +27,10 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2026년부터
 2. Gmail **앱 비밀번호**를 만듭니다: <https://myaccount.google.com/apppasswords>
 3. 네이버·다음·네이트 메일 환경설정에서 **IMAP 사용**을 켭니다.
 4. 설치 후 열리는 설정 창에서 받을 Gmail과 가져올 메일 계정을 추가합니다.
+
+| 받을 Gmail 계정 | 가져올 메일 계정 |
+|---|---|
+| <img src="docs/images/gmail.png" alt="받을 Gmail 계정 창" width="400"> | <img src="docs/images/source.png" alt="가져올 메일 계정 창" width="400"> |
 
 자세한 순서는 [**사용 설명서**](docs/사용설명서.md)에 있습니다. 설치 후에는 프로그램의 **사용 설명서** 버튼으로도 볼 수 있습니다.
 
