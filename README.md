@@ -19,7 +19,8 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2026년부터
 
 ## 시작하기
 
-1. [Releases](https://github.com/dreamworker0/moamail/releases/latest)에서 `MoaMail-Setup-버전.exe`를 내려받아 실행합니다.
+1. [Releases](https://github.com/dreamworker0/moamail/releases/latest)의 **Assets**에서 `MoaMail-Setup-1.3.1.exe`처럼 `MoaMail-Setup`으로 시작하는 파일을 내려받아 실행합니다.
+   뒤의 숫자는 버전입니다. `Source code`는 개발자용이니 내려받지 않아도 됩니다.
    - "Windows의 PC 보호" 경고가 나오면 **추가 정보 → 실행**을 누릅니다. 코드 서명 인증서가 없는 무료 프로그램이라 나오는 경고입니다.
 2. Gmail **앱 비밀번호**를 만듭니다: <https://myaccount.google.com/apppasswords>
 3. 네이버·다음·네이트 메일 환경설정에서 **IMAP 사용**을 켭니다.
