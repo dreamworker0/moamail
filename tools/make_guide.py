@@ -1,6 +1,8 @@
 """docs/사용설명서.md → docs/사용설명서.html (브라우저로 여는 사용 설명서)."""
+import base64
 import hashlib
 import os
+import re
 import sys
 
 import markdown
@@ -49,6 +51,12 @@ def build(src=os.path.join(ROOT, "docs", "사용설명서.md"), dst=None):
     md = markdown.Markdown(extensions=["tables", "toc", "sane_lists"],
                            extension_configs={"toc": {"slugify": lambda v, sep: "s-" + hashlib.md5(v.encode()).hexdigest()[:8]}})
     body = md.convert(text)
+    # 그림을 HTML 안에 넣어, 설치된 PC에서 images 폴더 없이도 보이게 한다
+    def _inline(m):
+        path = os.path.join(os.path.dirname(src), m.group(1))
+        with open(path, "rb") as f:
+            return 'src="data:image/png;base64,' + base64.b64encode(f.read()).decode() + '"'
+    body = re.sub(r'src="(images/[^"]+\.png)"', _inline, body)
     # 첫 제목 아래 버전과 목차
     toc = "".join(f'<li><a href="#{t["id"]}">{t["name"]}</a></li>'
                   for t in md.toc_tokens[0]["children"]) if md.toc_tokens else ""

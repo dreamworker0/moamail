@@ -21,6 +21,8 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2026년부터
 - 메일 계정마다 보낼 Gmail을 고를 수 있습니다. 예: 네이버 → 개인 Gmail, 다음 → 업무 Gmail
 - 관리자 권한 없이 설치되고, 설정 화면은 한국어입니다.
 
+<img src="docs/images/tray-menu.png" alt="알림 영역 아이콘을 오른쪽 클릭하면 나오는 메뉴" width="360">
+
 ## 시작하기
 
 1. [Releases](https://github.com/dreamworker0/moamail/releases/latest)의 **Assets**에서 `MoaMail-Setup-1.3.2.exe`처럼 `MoaMail-Setup`으로 시작하는 파일을 내려받아 실행합니다.
