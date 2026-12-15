@@ -1,0 +1,5 @@
+pystray
+pillow
+keyring
+google-api-python-client
+google-auth-oauthlib

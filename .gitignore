@@ -1,0 +1,26 @@
+# 파이썬 가상환경·캐시
+.venv/
+__pycache__/
+*.pyc
+
+# 빌드 결과물 (설치 파일은 GitHub Releases로 배포)
+build/
+dist/
+*.spec
+data-backup/
+
+# 개인 설정·기록 — 절대 올리지 않는다
+data/
+data_*/
+*.log
+config.json
+state.json
+
+# Google OAuth 클라이언트 파일·토큰
+client_secret*.json
+credentials*.json
+token*.json
+
+# 빌드할 때 만들어지는 파일
+docs/사용설명서.html
+icon.ico

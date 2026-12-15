@@ -1,0 +1,351 @@
+"""알림 영역 아이콘 앱: 시작할 때와 정해진 간격마다 메일을 가져온다."""
+import ctypes
+import logging
+import logging.handlers
+import os
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+import winreg
+from tkinter import font as tkfont
+from tkinter import messagebox
+
+import pystray
+from PIL import Image, ImageDraw
+
+from . import APP_ID, APP_NAME, VERSION, storage
+from .engine import SyncEngine
+from .settings_ui import SettingsWindow
+
+log = logging.getLogger("mailfetcher")
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+COLORS = {"ok": (26, 115, 232), "paused": (128, 128, 128), "error": (200, 40, 40),
+          "busy": (30, 140, 80)}
+
+
+# ---------------------------------------------------------------- 자동 실행
+
+def _autostart_command():
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    exe = sys.executable
+    pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    main = os.path.join(storage.app_dir(), "main.pyw")
+    return f'"{pyw if os.path.exists(pyw) else exe}" "{main}"'
+
+
+def autostart_enabled():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, APP_ID)
+            return True
+    except OSError:
+        return False
+
+
+def set_autostart(on):
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, APP_ID, 0, winreg.REG_SZ, _autostart_command())
+        else:
+            try:
+                winreg.DeleteValue(k, APP_ID)
+            except OSError:
+                pass
+
+
+def _registered_exe_dir():
+    """자동 실행에 등록된 실행 파일의 폴더 (예전 설정 위치를 찾는 데 쓴다)."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            value, _ = winreg.QueryValueEx(k, APP_ID)
+    except OSError:
+        return None
+    value = value.strip()
+    exe = value[1:].split('"', 1)[0] if value.startswith('"') else value.split(" ", 1)[0]
+    return os.path.dirname(exe) if exe.lower().endswith(".exe") else None
+
+
+def is_installed():
+    """설치 프로그램으로 설치된 경우(제거 프로그램이 옆에 있음). 자동 실행은 설치 프로그램이 정한다."""
+    return getattr(sys, "frozen", False) and os.path.exists(os.path.join(storage.app_dir(), "unins000.exe"))
+
+
+def refresh_autostart():
+    """자동 실행이 켜져 있는데 예전 위치·이름의 실행 파일을 가리키면 지금 실행 파일로 고친다.
+    (프로그램 폴더를 옮기거나 이름이 바뀐 뒤 한 번 실행하면 자동으로 맞춰진다.)"""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            current, _ = winreg.QueryValueEx(k, APP_ID)
+    except OSError:
+        return False  # 자동 실행이 꺼져 있으면 건드리지 않는다
+    want = _autostart_command()
+    if current.strip().lower() == want.lower():
+        return False
+    set_autostart(True)
+    log.info("자동 실행 경로를 새 위치로 고쳤습니다: %s", want)
+    return True
+
+
+# ---------------------------------------------------------------- 아이콘 그림
+
+def make_icon(state="ok", size=64):
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    s = size / 64
+    d.rounded_rectangle((2 * s, 2 * s, 62 * s, 62 * s), radius=14 * s, fill=COLORS[state])
+    # 봉투
+    box = (13 * s, 19 * s, 51 * s, 45 * s)
+    d.rectangle(box, fill="white")
+    d.line((13 * s, 19 * s, 32 * s, 34 * s, 51 * s, 19 * s), fill=COLORS[state], width=max(1, int(3 * s)))
+    if state == "paused":
+        d.rectangle((40 * s, 40 * s, 46 * s, 58 * s), fill="white")
+        d.rectangle((50 * s, 40 * s, 56 * s, 58 * s), fill="white")
+    elif state == "error":
+        d.ellipse((38 * s, 38 * s, 60 * s, 60 * s), fill="white")
+        d.text((46 * s, 39 * s), "!", fill=COLORS["error"])
+    return img
+
+
+# ---------------------------------------------------------------- 앱
+
+class TrayApp:
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self._set_font()
+        self.ui_queue = queue.Queue()
+        self.engine = SyncEngine()
+        self.stop = threading.Event()
+        self.wake = threading.Event()
+        self.force = False
+        self.paused = False
+        self.busy = False
+        self.status = "시작하는 중…"
+        self.last_errors = []
+        self.settings_win = None
+        self.icon = pystray.Icon(APP_ID, make_icon("ok"), APP_NAME, menu=self._menu())
+
+    def _set_font(self):
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+            try:
+                tkfont.nametofont(name).configure(family="Malgun Gothic", size=10)
+            except tk.TclError:
+                pass
+
+    # ---- 메뉴
+    def _menu(self):
+        I = pystray.MenuItem
+        return pystray.Menu(
+            I(lambda _: self.status, None, enabled=False),
+            pystray.Menu.SEPARATOR,
+            I("지금 가져오기", self._on_sync_now, default=True),
+            I("일시정지", self._on_pause, checked=lambda _: self.paused),
+            I("설정…", lambda *_: self.ui_queue.put("settings")),
+            I("기록 보기", self._on_open_log),
+            I("사용 설명서", self._on_open_guide, visible=lambda _: storage.guide_path() is not None),
+            I("Windows 시작 시 자동 실행", self._on_autostart, checked=lambda _: autostart_enabled()),
+            pystray.Menu.SEPARATOR,
+            I(f"종료 (버전 {VERSION})", lambda *_: self.ui_queue.put("quit")),
+        )
+
+    def _on_sync_now(self, *_):
+        self.force = True
+        self.wake.set()
+
+    def _on_pause(self, *_):
+        self.paused = not self.paused
+        if not self.paused:
+            self.wake.set()
+        self._update_icon()
+
+    def _on_autostart(self, *_):
+        try:
+            set_autostart(not autostart_enabled())
+        except OSError as exc:
+            log.error("자동 실행 설정 실패: %s", exc)
+        self.icon.update_menu()
+
+    def _on_open_guide(self, *_):
+        storage.open_guide()
+
+    def _on_open_log(self, *_):
+        path = os.path.join(storage.data_dir(), "mailfetcher.log")
+        if not os.path.exists(path):
+            open(path, "a", encoding="utf-8").close()
+        os.startfile(path)
+
+    # ---- 상태 표시
+    def _update_icon(self):
+        if self.busy:
+            state = "busy"
+        elif self.paused:
+            state = "paused"
+        elif self.last_errors:
+            state = "error"
+        else:
+            state = "ok"
+        self.icon.icon = make_icon(state)
+        tip = f"{APP_NAME}\n{self.status}"
+        if self.paused:
+            tip += "\n(일시정지됨)"
+        self.icon.title = tip[:127]
+        self.icon.update_menu()
+
+    # ---- 동기화 스레드
+    def _worker(self):
+        time.sleep(2)  # 시작 직후 네트워크가 준비될 시간을 조금 준다
+        while not self.stop.is_set():
+            if not self.paused or self.force:
+                self.force = False
+                self._sync()
+            cfg = storage.load_config()
+            self.wake.wait(max(1, int(cfg.get("interval_minutes", 10))) * 60)
+            self.wake.clear()
+
+    def _sync(self):
+        cfg = storage.load_config()
+        if not any(s.get("enabled", True) for s in cfg.get("sources", [])):
+            self.status = "설정에서 메일 계정을 추가하세요"
+            self._update_icon()
+            return
+        self.busy = True
+        self.status = "메일 확인 중…"
+        self._update_icon()
+        try:
+            report = self.engine.run_once(cfg, self.stop)
+        except Exception as exc:
+            log.exception("동기화 중 예기치 않은 오류")
+            report, errors = None, [str(exc)]
+        else:
+            errors = report.errors
+        self.busy = False
+        now = time.strftime("%H:%M")
+        copied = report.copied if report else 0
+        if errors:
+            self.status = f"{now} 확인 · 오류 {len(errors)}건 (기록 보기)"
+            if errors != self.last_errors:  # 같은 오류로 10분마다 알림을 띄우지 않는다
+                self._notify("메일을 가져오지 못했습니다", "\n".join(errors)[:250])
+        else:
+            self.status = f"{now} 확인 · 새 메일 {copied}통" if copied else f"{now} 확인 · 새 메일 없음"
+        self.last_errors = errors
+        if copied and cfg.get("notify", True):
+            self._notify(APP_NAME, f"새 메일 {copied}통을 Gmail로 가져왔습니다.")
+        self._update_icon()
+
+    def _notify(self, title, msg):
+        try:
+            self.icon.notify(msg, title)
+        except Exception:
+            pass
+
+    # ---- 화면 스레드
+    def _poll_ui(self):
+        try:
+            while True:
+                cmd = self.ui_queue.get_nowait()
+                if cmd == "settings":
+                    self._open_settings()
+                elif cmd == "quit":
+                    self._quit()
+                    return
+        except queue.Empty:
+            pass
+        self.root.after(200, self._poll_ui)
+
+    def _open_settings(self):
+        if self.settings_win is not None and self.settings_win.winfo_exists():
+            self.settings_win.deiconify()
+            self.settings_win.lift()
+            self.settings_win.focus_force()
+            return
+        self.settings_win = SettingsWindow(self.root, on_saved=self._on_settings_saved)
+
+    def _on_settings_saved(self):
+        self.force = True
+        self.wake.set()
+
+    def _quit(self):
+        self.stop.set()
+        self.wake.set()
+        self.icon.stop()
+        self.root.after(100, self.root.destroy)
+
+    def run(self, first_run=False):
+        self.icon.run_detached()
+        threading.Thread(target=self._worker, daemon=True).start()
+        if not first_run:
+            try:
+                refresh_autostart()
+            except OSError as exc:
+                log.error("자동 실행 경로 갱신 실패: %s", exc)
+        if first_run:
+            if not is_installed():
+                try:
+                    set_autostart(True)
+                except OSError as exc:
+                    log.error("자동 실행 등록 실패: %s", exc)
+            self.ui_queue.put("settings")
+        self.root.after(200, self._poll_ui)
+        self.root.mainloop()
+
+
+def _setup_logging():
+    path = os.path.join(storage.data_dir(), "mailfetcher.log")
+    h = logging.handlers.RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    h.setFormatter(logging.Formatter("%(asctime)s  %(levelname)s  %(message)s", "%Y-%m-%d %H:%M:%S"))
+    log.addHandler(h)
+    log.setLevel(logging.INFO)
+
+
+def cleanup_secrets():
+    """제거할 때 호출: 이 앱이 자격 증명 관리자에 저장한 비밀번호·로그인 정보를 모두 지운다."""
+    cfg = storage.load_config()
+    n = 0
+    for d in cfg.get("destinations", []):
+        storage.delete_secret("dst", d["id"])
+        storage.delete_secret("token", d["id"])
+        n += 1
+    for s in cfg.get("sources", []):
+        storage.delete_secret("src", s["id"])
+        n += 1
+    return n
+
+
+def main():
+    if "--cleanup" in sys.argv:
+        cleanup_secrets()
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, f"Local\\{APP_ID}Singleton")
+    if ctypes.windll.kernel32.GetLastError() == 183:  # 이미 실행 중
+        r = tk.Tk()
+        r.withdraw()
+        messagebox.showinfo(APP_NAME, "이미 실행 중입니다.\n화면 오른쪽 아래 알림 영역의 아이콘을 확인하세요.")
+        r.destroy()
+        return
+    moved = None
+    try:
+        old_dirs = [storage.app_dir(), _registered_exe_dir()]
+        moved = storage.migrate_legacy_data([os.path.join(d, "data") for d in old_dirs if d])
+    except OSError:
+        pass
+    _setup_logging()
+    first_run = not storage.config_exists()
+    log.info("시작 (버전 %s)", VERSION)
+    if moved:
+        log.info("예전 설정을 옮겨 왔습니다: %s → %s", moved, storage.data_dir())
+    try:
+        TrayApp().run(first_run=first_run)
+    except Exception:
+        log.exception("앱 오류로 종료")
+        raise
+    finally:
+        log.info("종료")
+        del mutex
