@@ -85,9 +85,9 @@ def main():
     from tools.make_guide import build as make_guide
     print("설명서:", make_guide())
 
-    from mailfetcher.app import make_icon
-    make_icon("ok", 256).save(os.path.join(ROOT, "icon.ico"),
-                              sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
+    from mailfetcher.icon import make_icon, save_ico
+    save_ico(os.path.join(ROOT, "icon.ico"))
+    make_icon("ok", 256).save(os.path.join(ROOT, "docs", "images", "icon.png"), optimize=True)
 
     # 저장된 설정을 잠시 옮겨 둔다 (PyInstaller가 dist 폴더를 통째로 지우기 때문).
     # 지금 이름의 설정이 없으면 예전 이름 폴더의 설정을 가져온다.

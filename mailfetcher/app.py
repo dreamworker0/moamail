@@ -13,17 +13,15 @@ from tkinter import font as tkfont
 from tkinter import messagebox
 
 import pystray
-from PIL import Image, ImageDraw
 
 from . import APP_ID, APP_NAME, VERSION, storage
 from .engine import SyncEngine
+from .icon import make_icon
 from .settings_ui import SettingsWindow
 
 log = logging.getLogger("mailfetcher")
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-COLORS = {"ok": (26, 115, 232), "paused": (128, 128, 128), "error": (200, 40, 40),
-          "busy": (30, 140, 80)}
 
 
 # ---------------------------------------------------------------- 자동 실행
@@ -92,26 +90,10 @@ def refresh_autostart():
 
 # ---------------------------------------------------------------- 아이콘 그림
 
-def make_icon(state="ok", size=64):
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    s = size / 64
-    d.rounded_rectangle((2 * s, 2 * s, 62 * s, 62 * s), radius=14 * s, fill=COLORS[state])
-    # 봉투
-    box = (13 * s, 19 * s, 51 * s, 45 * s)
-    d.rectangle(box, fill="white")
-    d.line((13 * s, 19 * s, 32 * s, 34 * s, 51 * s, 19 * s), fill=COLORS[state], width=max(1, int(3 * s)))
-    if state == "paused":
-        d.rectangle((40 * s, 40 * s, 46 * s, 58 * s), fill="white")
-        d.rectangle((50 * s, 40 * s, 56 * s, 58 * s), fill="white")
-    elif state == "error":
-        d.ellipse((38 * s, 38 * s, 60 * s, 60 * s), fill="white")
-        d.text((46 * s, 39 * s), "!", fill=COLORS["error"])
-    return img
-
+TRAY_SIZE = 32  # 알림 영역은 16~24px로 보이므로 작은 크기용 그림을 쓴다
 
 def set_window_icon(root):
-    """모든 창(설정 창, 계정 창, 알림 창)의 제목 표시줄 아이콘을 봉투로 정한다.
+    """모든 창(설정 창, 계정 창, 알림 창)의 제목 표시줄 아이콘을 모아메일 아이콘으로 정한다.
     정하지 않으면 tkinter 기본 아이콘(깃털 펜)이 나온다."""
     from PIL import ImageTk
     root._moamail_icons = [ImageTk.PhotoImage(make_icon("ok", s), master=root) for s in (64, 32, 16)]
@@ -136,7 +118,7 @@ class TrayApp:
         self.status = "시작하는 중…"
         self.last_errors = []
         self.settings_win = None
-        self.icon = pystray.Icon(APP_ID, make_icon("ok"), APP_NAME, menu=self._menu())
+        self.icon = pystray.Icon(APP_ID, make_icon("ok", TRAY_SIZE), APP_NAME, menu=self._menu())
 
     def _set_font(self):
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
@@ -197,7 +179,7 @@ class TrayApp:
             state = "error"
         else:
             state = "ok"
-        self.icon.icon = make_icon(state)
+        self.icon.icon = make_icon(state, TRAY_SIZE)
         tip = f"{APP_NAME}\n{self.status}"
         if self.paused:
             tip += "\n(일시정지됨)"
