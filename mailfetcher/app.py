@@ -110,6 +110,14 @@ def make_icon(state="ok", size=64):
     return img
 
 
+def set_window_icon(root):
+    """모든 창(설정 창, 계정 창, 알림 창)의 제목 표시줄 아이콘을 봉투로 정한다.
+    정하지 않으면 tkinter 기본 아이콘(깃털 펜)이 나온다."""
+    from PIL import ImageTk
+    root._moamail_icons = [ImageTk.PhotoImage(make_icon("ok", s), master=root) for s in (64, 32, 16)]
+    root.iconphoto(True, *root._moamail_icons)
+
+
 # ---------------------------------------------------------------- 앱
 
 class TrayApp:
@@ -117,6 +125,7 @@ class TrayApp:
         self.root = tk.Tk()
         self.root.withdraw()
         self._set_font()
+        set_window_icon(self.root)
         self.ui_queue = queue.Queue()
         self.engine = SyncEngine()
         self.stop = threading.Event()
@@ -327,6 +336,7 @@ def main():
     if ctypes.windll.kernel32.GetLastError() == 183:  # 이미 실행 중
         r = tk.Tk()
         r.withdraw()
+        set_window_icon(r)
         messagebox.showinfo(APP_NAME, "이미 실행 중입니다.\n화면 오른쪽 아래 알림 영역의 아이콘을 확인하세요.")
         r.destroy()
         return

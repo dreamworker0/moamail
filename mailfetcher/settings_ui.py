@@ -74,9 +74,12 @@ class DestinationDialog(_Dialog):
         self.f_imap = ttk.Frame(b)
         has_pw = not self.is_new and storage.get_secret("dst", self.dest["id"])
         ttk.Entry(self.f_imap, textvariable=self.v_pw, show="•", width=40).pack(anchor="w")
-        ttk.Label(self.f_imap, foreground="#666", text=(
-            "저장된 비밀번호가 있습니다. 바꿀 때만 입력하세요." if has_pw else
-            "Google 계정 → 보안 → 2단계 인증 → 앱 비밀번호에서 만든 16자리")).pack(anchor="w")
+        self.pw_hint = ("저장된 비밀번호가 있습니다. 바꿀 때만 입력하세요.\n"
+                        "칸을 비워 두고 연결 테스트를 누르면 저장된 비밀번호로 시험합니다." if has_pw else
+                        "myaccount.google.com/apppasswords 에서 만든 영문 16자리")
+        self.l_pwcheck = ttk.Label(self.f_imap, foreground="#666", text=self.pw_hint, justify="left")
+        self.l_pwcheck.pack(anchor="w")
+        self.v_pw.trace_add("write", lambda *_: self._check_pw())
 
         self.f_api = ttk.Frame(b)
         cf = ttk.Frame(self.f_api)
@@ -116,6 +119,19 @@ class DestinationDialog(_Dialog):
         else:
             self.l_pwrow.grid(row=3, column=0, sticky="nw", **PAD)
             self.f_imap.grid(row=3, column=1, sticky="we", **PAD)
+
+    def _check_pw(self):
+        """앱 비밀번호를 입력하는 즉시 형식을 검사해 칸 아래에 보여 준다. 문제가 있으면 안내 문장."""
+        raw = self.v_pw.get()
+        if not raw.strip():
+            self.l_pwcheck.config(text=self.pw_hint, foreground="#666")
+            return None
+        problem = mail.check_gmail_app_password(raw)
+        if problem:
+            self.l_pwcheck.config(text=problem, foreground="#b00020")
+        else:
+            self.l_pwcheck.config(text="✓ 영문 16자리 형식이 맞습니다.", foreground="#1a7f37")
+        return problem
 
     def _refresh_login_label(self):
         ok = storage.get_secret("token", self.dest["id"])
@@ -163,8 +179,11 @@ class DestinationDialog(_Dialog):
         if not d["email"]:
             self.l_status.config(text="Gmail 주소를 입력하세요.")
             return
-        pw = self.v_pw.get().strip() or None
-        self.l_status.config(text="연결하는 중…")
+        pw = mail.clean_app_password(self.v_pw.get()) or None
+        if d["type"] == "imap" and pw and self._check_pw():
+            self.l_status.config(text="앱 비밀번호 형식이 맞지 않습니다. 칸 아래 안내를 확인하세요.")
+            return
+        self.l_status.config(text="연결하는 중…" if pw or d["type"] != "imap" else "저장된 비밀번호로 연결하는 중…")
         _run_bg(self, lambda: mail.test_destination(d, pw),
                 lambda _r, err: self.l_status.config(
                     text=f"실패: {mail.friendly_error(err)}" if err else "성공: Gmail에 연결되었습니다."))
@@ -174,10 +193,13 @@ class DestinationDialog(_Dialog):
         if not d["email"] or "@" not in d["email"]:
             messagebox.showwarning(APP_NAME, "Gmail 주소를 정확히 입력하세요.", parent=self)
             return
-        pw = self.v_pw.get().strip()
+        pw = mail.clean_app_password(self.v_pw.get())
         if d["type"] == "imap":
+            if pw and self._check_pw():
+                messagebox.showwarning(APP_NAME, self._check_pw(), parent=self)
+                return
             if pw:
-                storage.set_secret("dst", d["id"], pw.replace(" ", ""))
+                storage.set_secret("dst", d["id"], pw)
             elif not storage.get_secret("dst", d["id"]):
                 messagebox.showwarning(APP_NAME, "앱 비밀번호를 입력하세요.", parent=self)
                 return
@@ -290,7 +312,7 @@ class SourceDialog(_Dialog):
 
     def _test(self):
         s = self._collect()
-        pw = self.v_pw.get() or storage.get_secret("src", s["id"]) or ""
+        pw = mail.clean_secret(self.v_pw.get()) or storage.get_secret("src", s["id"]) or ""
         if not (s["host"] and s["user"] and pw):
             self.l_status.config(text="서버, 아이디, 비밀번호를 입력하세요.")
             return
@@ -311,7 +333,7 @@ class SourceDialog(_Dialog):
         if not s.get("dest_id"):
             messagebox.showwarning(APP_NAME, "보낼 Gmail 계정을 고르세요.", parent=self)
             return
-        pw = self.v_pw.get()
+        pw = mail.clean_secret(self.v_pw.get())
         if pw:
             storage.set_secret("src", s["id"], pw)
         elif not storage.get_secret("src", s["id"]):

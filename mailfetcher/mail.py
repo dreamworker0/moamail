@@ -3,6 +3,7 @@ import base64
 import imaplib
 import io
 import json
+import re
 import ssl
 import time
 
@@ -40,6 +41,32 @@ def open_imap(host, port, timeout):
             if attempt == CONNECT_TRIES:
                 raise
             time.sleep(RETRY_DELAY)
+
+
+# 복사할 때 섞여 들어오는 보이지 않는 문자(폭 없는 공백, BOM 등)
+_INVISIBLE = "\u200b\u200c\u200d\u2060\ufeff"
+
+
+def clean_secret(pw):
+    """비밀번호 앞뒤의 공백과 보이지 않는 문자를 지운다 (네이버·다음 등)."""
+    return (pw or "").strip().strip(_INVISIBLE).strip()
+
+
+def clean_app_password(pw):
+    """Gmail 앱 비밀번호: 띄어쓰기(특수 공백 포함)와 보이지 않는 문자를 모두 지운다."""
+    return re.sub(r"\s+", "", (pw or "").translate({ord(c): None for c in _INVISIBLE}))
+
+
+def check_gmail_app_password(pw):
+    """Gmail 앱 비밀번호 형식 검사. 문제가 없으면 None, 있으면 한국어 안내 문장."""
+    p = clean_app_password(pw)
+    if not p:
+        return None
+    if not re.fullmatch(r"[A-Za-z]+", p):
+        return "앱 비밀번호는 영문자만 들어갑니다. 숫자나 기호가 섞였는지 확인하세요."
+    if len(p) != 16:
+        return f"앱 비밀번호는 영문 16자리입니다. 지금 {len(p)}자입니다."
+    return None
 
 
 class MailError(Exception):
@@ -184,7 +211,7 @@ class GmailImapDeliverer:
 
     def __init__(self, email, password, timeout=120):
         self.email = email
-        self.password = (password or "").replace(" ", "")
+        self.password = clean_app_password(password)
         self.timeout = timeout
         self.conn = None
 

@@ -307,6 +307,29 @@ class MigrationTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(self.old))
 
 
+class AppPasswordTest(unittest.TestCase):
+    """복사할 때 섞이는 공백·보이지 않는 문자 정리와 Gmail 앱 비밀번호 형식 검사."""
+
+    def test_cleaning(self):
+        for raw in ("abcd efgh ijkl mnop", "abcd\u00a0efgh\u00a0ijkl\u00a0mnop",
+                    "\u200babcdefghijklmnop\n", " abcdefghijklmnop\ufeff"):
+            self.assertEqual(mail.clean_app_password(raw), "abcdefghijklmnop", repr(raw))
+            self.assertIsNone(mail.check_gmail_app_password(raw), repr(raw))
+
+    def test_wrong_length(self):
+        self.assertIn("17자", mail.check_gmail_app_password("abcdefghijklmnopq"))
+        self.assertIn("15자", mail.check_gmail_app_password("abcd efgh ijkl mno"))
+
+    def test_digits_or_symbols(self):
+        self.assertIn("영문자만", mail.check_gmail_app_password("abcd efgh ijkl mno1"))
+
+    def test_empty_is_not_error(self):
+        self.assertIsNone(mail.check_gmail_app_password(""))
+
+    def test_source_password_keeps_inner_spaces(self):
+        self.assertEqual(mail.clean_secret(" \u200bpw word\ufeff "), "pw word")
+
+
 def tearDownModule():
     shutil.rmtree(TMP, ignore_errors=True)
 
