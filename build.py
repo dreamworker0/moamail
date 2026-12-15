@@ -4,6 +4,7 @@
 사용: .venv\\Scripts\\python build.py   (또는 build.bat 더블클릭)
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,25 @@ OLD_NAMES = ["MailFetcher"]
 def run(*args):
     print(">", " ".join(args), flush=True)
     subprocess.run(args, cwd=ROOT, check=True)
+
+
+DOCS_WITH_VERSION = ["README.md", os.path.join("docs", "사용설명서.md"), os.path.join("docs", "개발자_안내.md")]
+
+
+def sync_doc_versions(version=None):
+    """문서 속 설치 파일 예시 이름(MoaMail-Setup-x.y.z.exe)을 지금 버전으로 맞춘다. 바뀐 파일 목록을 돌려준다."""
+    version = version or VERSION
+    changed = []
+    for rel in DOCS_WITH_VERSION:
+        path = os.path.join(ROOT, rel)
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        new = re.sub(r"MoaMail-Setup-\d+\.\d+\.\d+\.exe", f"MoaMail-Setup-{version}.exe", text)
+        if new != text:
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(new)
+            changed.append(rel)
+    return changed
 
 
 def find_iscc():
@@ -57,6 +77,10 @@ def main():
 
     run(py, "-m", "pip", "install", "-q", "-r", "requirements.txt", "pyinstaller", "markdown")
     run(py, "-m", "unittest", "discover", "-s", "tests")
+
+    changed = sync_doc_versions()
+    if changed:
+        print("문서 버전 숫자 갱신:", ", ".join(changed), "(커밋을 잊지 마세요)")
 
     from tools.make_guide import build as make_guide
     print("설명서:", make_guide())
