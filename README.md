@@ -9,7 +9,9 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2027년 1월�
 
 > 🔒 **입력한 계정 정보와 비밀번호는 이 PC에만 저장됩니다.** 개발자는 어떤 정보도 수집하지 않으며, 받아 볼 수 있는 서버도 없습니다.
 
-### [⬇️ 설치 파일 내려받기](https://github.com/dreamworker0/moamail/releases/latest) · [📖 사용 설명서](docs/사용설명서.md)
+### [⬇️ 설치 파일 내려받기](https://github.com/dreamworker0/moamail/releases/latest) · [📖 사용 설명서](docs/사용설명서.md) · [▶️ 1분 30초 소개 영상](https://youtu.be/VCTT42c-CUg)
+
+<p align="center"><a href="https://youtu.be/VCTT42c-CUg"><img src="https://img.youtube.com/vi/VCTT42c-CUg/maxresdefault.jpg" alt="모아메일 소개 영상 보기 (YouTube)" width="620"></a></p>
 
 <p align="center"><img src="docs/images/settings.png" alt="모아메일 설정 창" width="620"></p>
 
