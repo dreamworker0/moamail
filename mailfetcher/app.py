@@ -24,6 +24,22 @@ log = logging.getLogger("mailfetcher")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
+def is_packaged():
+    """마이크로소프트 스토어(MSIX) 판으로 실행 중인지.
+    스토어 판은 레지스트리 자동 실행이 듣지 않고(앱 안에서만 보이는 레지스트리에 써진다),
+    제거할 때 --cleanup 을 실행해 줄 설치 프로그램도 없다."""
+    try:
+        n = ctypes.c_uint32(0)
+        rc = ctypes.windll.kernel32.GetCurrentPackageFullName(ctypes.byref(n), None)
+    except (AttributeError, OSError):
+        return False
+    return rc != 15700  # APPMODEL_ERROR_NO_PACKAGE: 패키지 밖에서 실행 중
+
+
+PACKAGED = is_packaged()
+STARTUP_SETTINGS = "ms-settings:startupapps"  # 스토어 판 자동 실행은 MSIX 시작 작업 + 이 설정 화면에서 켜고 끈다
+
+
 # ---------------------------------------------------------------- 자동 실행
 
 def _autostart_command():
@@ -138,7 +154,11 @@ class TrayApp:
             I("설정…", lambda *_: self.ui_queue.put("settings")),
             I("기록 보기", self._on_open_log),
             I("사용 설명서", self._on_open_guide, visible=lambda _: storage.guide_path() is not None),
-            I("Windows 시작 시 자동 실행", self._on_autostart, checked=lambda _: autostart_enabled()),
+            I("Windows 시작 시 자동 실행", self._on_autostart, checked=lambda _: autostart_enabled(),
+              visible=lambda _: not PACKAGED),
+            I("Windows 시작 시 자동 실행 설정…", lambda *_: os.startfile(STARTUP_SETTINGS),
+              visible=lambda _: PACKAGED),
+            I("저장된 계정 정보 모두 지우기…", lambda *_: self.ui_queue.put("forget")),
             pystray.Menu.SEPARATOR,
             I(f"종료 (버전 {VERSION})", lambda *_: self.ui_queue.put("quit")),
         )
@@ -240,12 +260,28 @@ class TrayApp:
                 cmd = self.ui_queue.get_nowait()
                 if cmd == "settings":
                     self._open_settings()
+                elif cmd == "forget":
+                    self._forget_all()
                 elif cmd == "quit":
                     self._quit()
                     return
         except queue.Empty:
             pass
         self.root.after(200, self._poll_ui)
+
+    def _forget_all(self):
+        """자격 증명 관리자의 비밀번호·로그인 정보와 계정 설정을 모두 지운다.
+        스토어 판은 제거할 때 이것을 대신 해 줄 설치 프로그램이 없어서 메뉴로 둔다."""
+        if not messagebox.askyesno(
+                APP_NAME, "저장된 모든 계정의 비밀번호와 로그인 정보, 계정 설정을 지웁니다.\n"
+                          "지운 뒤에는 계정을 다시 추가해야 합니다. 계속할까요?", icon="warning"):
+            return
+        if self.settings_win is not None and self.settings_win.winfo_exists():
+            self.settings_win.destroy()
+        n = forget_all()
+        log.info("저장된 계정 정보 %d개를 지웠습니다.", n)
+        messagebox.showinfo(APP_NAME, "저장된 계정 정보를 모두 지웠습니다.")
+        self._open_settings()
 
     def _open_settings(self):
         if self.settings_win is not None and self.settings_win.winfo_exists():
@@ -268,13 +304,13 @@ class TrayApp:
     def run(self, first_run=False):
         self.icon.run_detached()
         threading.Thread(target=self._worker, daemon=True).start()
-        if not first_run:
+        if not first_run and not PACKAGED:
             try:
                 refresh_autostart()
             except OSError as exc:
                 log.error("자동 실행 경로 갱신 실패: %s", exc)
         if first_run:
-            if not is_installed():
+            if not is_installed() and not PACKAGED:
                 try:
                     set_autostart(True)
                 except OSError as exc:
@@ -306,6 +342,16 @@ def cleanup_secrets():
     return n
 
 
+def forget_all():
+    """비밀번호·로그인 정보를 지우고 계정 목록과 진행 상황도 비운다(확인 간격·알림 설정은 둔다)."""
+    n = cleanup_secrets()
+    cfg = storage.load_config()
+    cfg["destinations"], cfg["sources"] = [], []
+    storage.save_config(cfg)
+    storage.save_state({})
+    return n
+
+
 def main():
     if "--cleanup" in sys.argv:
         cleanup_secrets()
@@ -324,7 +370,7 @@ def main():
         return
     moved = None
     try:
-        old_dirs = [storage.app_dir(), _registered_exe_dir()]
+        old_dirs = [storage.app_dir()] if PACKAGED else [storage.app_dir(), _registered_exe_dir()]
         moved = storage.migrate_legacy_data([os.path.join(d, "data") for d in old_dirs if d])
     except OSError:
         pass

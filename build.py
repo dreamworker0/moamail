@@ -130,6 +130,9 @@ def main():
         os.remove(spec)
     print("\n실행 파일:", os.path.join(DIST, f"{EXE_NAME}.exe"))
 
+    from tools.make_msix import build as make_msix
+    make_msix()
+
     iscc = find_iscc()
     if not iscc:
         print("Inno Setup(ISCC.exe)이 없어 설치 파일은 만들지 않았습니다.")
