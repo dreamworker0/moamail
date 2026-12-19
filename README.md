@@ -9,7 +9,7 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2027년 1월�
 
 > 🔒 **입력한 계정 정보와 비밀번호는 이 PC에만 저장됩니다.** 개발자는 어떤 정보도 수집하지 않으며, 받아 볼 수 있는 서버도 없습니다.
 
-### [⬇️ 설치 파일 내려받기](https://github.com/dreamworker0/moamail/releases/latest) · [📖 사용 설명서](docs/사용설명서.md) · [▶️ 1분 30초 소개 영상](https://youtu.be/VCTT42c-CUg)
+### [🛍️ Microsoft Store에서 받기](https://apps.microsoft.com/detail/9P6XSV1SQCQZ) · [⬇️ 설치 파일 내려받기](https://github.com/dreamworker0/moamail/releases/latest) · [📖 사용 설명서](docs/사용설명서.md) · [▶️ 1분 30초 소개 영상](https://youtu.be/VCTT42c-CUg)
 
 <p align="center"><a href="https://youtu.be/VCTT42c-CUg"><img src="https://img.youtube.com/vi/VCTT42c-CUg/maxresdefault.jpg" alt="모아메일 소개 영상 보기 (YouTube)" width="620"></a></p>
 
@@ -29,9 +29,10 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2027년 1월�
 
 ## 시작하기
 
-1. [Releases](https://github.com/dreamworker0/moamail/releases/latest)의 **Assets**에서 `MoaMail-Setup-1.3.3.exe`처럼 `MoaMail-Setup`으로 시작하는 파일을 내려받아 실행합니다.
-   뒤의 숫자는 버전입니다. `Source code`는 개발자용이니 내려받지 않아도 됩니다.
-   - "Windows의 PC 보호" 경고가 나오면 **추가 정보 → 실행**을 누릅니다. 코드 서명 인증서가 없는 무료 프로그램이라 나오는 경고입니다.
+1. **Microsoft Store**에서 [모아메일](https://apps.microsoft.com/detail/9P6XSV1SQCQZ)을 받아 설치합니다. 경고 창 없이 설치되고, 업데이트도 스토어가 알아서 해 줍니다.
+   - 스토어를 쓸 수 없다면 [Releases](https://github.com/dreamworker0/moamail/releases/latest)의 **Assets**에서 `MoaMail-Setup-1.3.3.exe`처럼 `MoaMail-Setup`으로 시작하는 파일을 내려받아 실행해도 됩니다.
+     뒤의 숫자는 버전입니다. `Source code`는 개발자용이니 내려받지 않아도 됩니다.
+     "Windows의 PC 보호" 경고가 나오면 **추가 정보 → 실행**을 누릅니다. 코드 서명 인증서가 없는 무료 프로그램이라 나오는 경고입니다.
 2. Gmail **앱 비밀번호**를 만듭니다: <https://myaccount.google.com/apppasswords>
 3. 네이버·다음·네이트 메일 환경설정에서 **IMAP 사용**을 켭니다.
 4. 설치 후 열리는 설정 창에서 받을 Gmail과 가져올 메일 계정을 추가합니다.
