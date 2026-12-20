@@ -9,7 +9,7 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2027년 1월�
 
 > 🔒 **입력한 계정 정보와 비밀번호는 이 PC에만 저장됩니다.** 개발자는 어떤 정보도 수집하지 않으며, 받아 볼 수 있는 서버도 없습니다.
 
-### [🛍️ Microsoft Store에서 받기](https://apps.microsoft.com/detail/9P6XSV1SQCQZ) · [📖 사용 설명서](docs/사용설명서.md) · [▶️ 1분 30초 소개 영상](https://youtu.be/VCTT42c-CUg)
+### [🛍️ Microsoft Store에서 받기](https://apps.microsoft.com/detail/9P6XSV1SQCQZ) · [📖 사용 설명서](docs/사용설명서.md) · [▶️ 1분 30초 소개 영상](https://youtu.be/VCTT42c-CUg) · [🎬 설치와 사용법 영상](https://youtu.be/FmCzVN5PZr8)
 
 <p align="center"><a href="https://youtu.be/VCTT42c-CUg"><img src="https://img.youtube.com/vi/VCTT42c-CUg/maxresdefault.jpg" alt="모아메일 소개 영상 보기 (YouTube)" width="620"></a></p>
 
@@ -28,6 +28,8 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2027년 1월�
 <img src="docs/images/tray-menu.png" alt="알림 영역 아이콘을 오른쪽 클릭하면 나오는 메뉴" width="360">
 
 ## 시작하기
+
+> ▶️ **영상으로 보기:** [설치와 사용법 (8분 27초)](https://youtu.be/FmCzVN5PZr8) · [네이버 메일 설정 (1분 42초)](https://youtu.be/j5gWp2Dw9rU) · [다음(한메일) 메일 설정 (1분 34초)](https://youtu.be/7ukprtV09Xs)
 
 1. **Microsoft Store**에서 [모아메일](https://apps.microsoft.com/detail/9P6XSV1SQCQZ)을 받아 설치합니다. 경고 창 없이 설치되고, 업데이트도 스토어가 알아서 해 줍니다.
    - 스토어를 쓸 수 없다면 [Releases](https://github.com/dreamworker0/moamail/releases/latest)의 **Assets**에서 `MoaMail-Setup-1.3.3.exe`처럼 `MoaMail-Setup`으로 시작하는 파일을 내려받아 실행해도 됩니다.
