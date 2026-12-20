@@ -106,6 +106,12 @@ def stage():
     shutil.rmtree(STAGE, ignore_errors=True)
     # 개발 PC의 설정(data 폴더)은 절대 담지 않는다
     shutil.copytree(SRC, STAGE, ignore=shutil.ignore_patterns("data", "data_*", "*.log"))
+    # 사용 설명서: 설치 파일판은 installer.iss 가 프로그램 폴더에 넣는다. 스토어 판도 같은 자리에 넣어야
+    # 아이콘 메뉴에 '사용 설명서'가 나온다(storage.guide_path).
+    guide = os.path.join(ROOT, "docs", "사용설명서.html")
+    if not os.path.exists(guide):
+        sys.exit(f"{guide} 가 없습니다. 먼저 build.py 를 실행하세요.")
+    shutil.copy2(guide, STAGE)
     assets = os.path.join(STAGE, "Assets")
     os.makedirs(assets, exist_ok=True)
     from mailfetcher.icon import make_icon
