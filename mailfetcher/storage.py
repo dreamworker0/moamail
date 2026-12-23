@@ -22,6 +22,7 @@ PROVIDERS = {
 DEFAULT_CONFIG = {
     "interval_minutes": 10,
     "notify": True,
+    "auto_update": True,
     "destinations": [],
     "sources": [],
 }

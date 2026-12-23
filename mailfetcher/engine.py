@@ -11,8 +11,9 @@ log = logging.getLogger("mailfetcher")
 
 MAX_FAILS = 3  # Gmail이 같은 메일을 이 횟수만큼 거절하면 건너뛴다
 MAX_TEMP_FAILS = 144  # Gmail 서버 오류는 훨씬 오래 기다린다(10분 간격이면 하루)
-SEEN_LIMIT = 500  # 번호 체계가 바뀔 때 중복을 거르려고 기억하는 최근 메일 수
+SEEN_LIMIT = 500  # 중복을 거르고 읽음 표시를 맞추려고 기억하는 최근 메일 수
 RECOVER_MARGIN = 3600  # 마지막 확인 시각보다 이만큼 앞부터 다시 살핀다(시계 차이 대비)
+READ_DAYS = 30  # 읽음 표시를 맞추는 기간. 이보다 오래된 메일은 보지 않는다
 LATE_MARGIN = 2 * 86400  # 보낸 시각이 이보다 더 오래되면 옛 메일로 본다
 
 
@@ -20,6 +21,7 @@ LATE_MARGIN = 2 * 86400  # 보낸 시각이 이보다 더 오래되면 옛 메�
 class SourceResult:
     name: str
     copied: int = 0
+    marked: int = 0
     error: str = ""
 
 
@@ -66,6 +68,8 @@ class SyncEngine:
                     log.warning("[%s] 오류: %s", res.name, res.error)
                 if res.copied:
                     log.info("[%s] 새 메일 %d통 복사", res.name, res.copied)
+                if res.marked:
+                    log.info("[%s] Gmail에서 읽은 메일 %d통에 읽음 표시", res.name, res.marked)
         finally:
             for d in deliverers.values():
                 d.close()
@@ -122,6 +126,29 @@ class SyncEngine:
             st.pop("recover_to", None)
             storage.save_state(state)
 
+            if src.get("mark_read") and dest.get("type") != "api":
+                try:
+                    self._mark_read(mb, dest, deliverers, st, res)
+                except Exception as exc:  # 메일은 이미 다 가져왔으니 다음에 다시 맞추면 된다
+                    broken = deliverers.pop(dest["id"], None)
+                    if broken is not None:
+                        broken.close()
+                    res.error = res.error or f"읽음 표시를 맞추지 못했습니다. {mail.friendly_error(exc)}"
+                    log.warning("[%s] 읽음 표시 오류: %s", res.name, mail.friendly_error(exc))
+
+    def _mark_read(self, mb, dest, deliverers, st, res):
+        """모아메일이 넣은 최근 메일 가운데 Gmail에서 읽은 것을 원래 메일함에도 읽음으로 표시한다."""
+        if not st.get("copied"):
+            return
+        unread = mb.unread_ids(time.time() - READ_DAYS * 86400, st["copied"])
+        if not unread:
+            return
+        read = self._get_deliverer(dest, deliverers).read_ids(sorted(set(unread.values())))
+        uids = [uid for uid, mid in unread.items() if mid in read]
+        if uids:
+            mb.mark_seen(uids)
+            res.marked = len(uids)
+
     @staticmethod
     def _renumber(mb, st, res):
         """메일함 번호 체계가 바뀌었을 때: 마지막 확인 뒤에 온 메일만 다시 살피도록 위치를 정한다."""
@@ -138,7 +165,7 @@ class SyncEngine:
             else:
                 if first is not None:
                     last = first - 1
-        st.update(uidvalidity=mb.uidvalidity, last_uid=last, fails={})
+        st.update(uidvalidity=mb.uidvalidity, last_uid=last, fails={}, copied=[])
         if since is None:
             log.warning("[%s] 메일함 번호 체계가 바뀌어 지금부터 다시 시작합니다.", res.name)
         else:
@@ -194,6 +221,7 @@ class SyncEngine:
             res.error = "메일 1통을 넣지 못해 건너뛰었습니다. 기록을 확인하세요."
         else:
             st["seen"] = (st.get("seen", []) + [key])[-SEEN_LIMIT:]
+            st["copied"] = (st.get("copied", []) + [uid])[-SEEN_LIMIT:]
         st.pop("pending", None)
         for name in (str(uid), f"t{uid}"):
             st.get("fails", {}).pop(name, None)

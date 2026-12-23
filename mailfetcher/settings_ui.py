@@ -235,6 +235,7 @@ class SourceDialog(_Dialog):
             self.v_dest.set(dest_names[0])
         self.v_initial = tk.StringVar(value=self.src.get("initial", "new"))
         self.v_enabled = tk.BooleanVar(value=self.src.get("enabled", True))
+        self.v_mark = tk.BooleanVar(value=self.src.get("mark_read", False))
 
         cb = ttk.Combobox(b, textvariable=self.v_provider, state="readonly", width=37,
                           values=[p["label"] for p in storage.PROVIDERS.values()])
@@ -265,6 +266,8 @@ class SourceDialog(_Dialog):
             self.row(10, "처음 가져올 때", inf)
         ttk.Checkbutton(b, text="이 계정 사용", variable=self.v_enabled).grid(
             row=11, column=1, sticky="w", **PAD)
+        ttk.Checkbutton(b, text="Gmail에서 읽으면 이 메일함에도 읽음 표시", variable=self.v_mark).grid(
+            row=12, column=1, sticky="w", **PAD)
 
         bf = ttk.Frame(b)
         ttk.Button(bf, text="연결 테스트", command=self._test).pack(side="left")
@@ -272,9 +275,9 @@ class SourceDialog(_Dialog):
             ttk.Button(bf, text="도움말", command=storage.open_guide).pack(side="left", padx=4)
         ttk.Button(bf, text="취소", command=self.destroy).pack(side="right")
         ttk.Button(bf, text="확인", command=self._ok).pack(side="right", padx=4)
-        bf.grid(row=12, column=0, columnspan=2, sticky="we", pady=(12, 0))
+        bf.grid(row=13, column=0, columnspan=2, sticky="we", pady=(12, 0))
         self.l_status = ttk.Label(b, text="", wraplength=520, justify="left")
-        self.l_status.grid(row=13, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.l_status.grid(row=14, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
     def _provider_key(self):
         for k, p in storage.PROVIDERS.items():
@@ -305,6 +308,7 @@ class SourceDialog(_Dialog):
         s["folder"] = self.v_folder.get().strip() or "INBOX"
         s["initial"] = self.v_initial.get()
         s["enabled"] = bool(self.v_enabled.get())
+        s["mark_read"] = bool(self.v_mark.get())
         names = [d["name"] + f"  ({d['email']})" for d in self.destinations]
         if self.v_dest.get() in names:
             s["dest_id"] = self.destinations[names.index(self.v_dest.get())]["id"]
@@ -333,6 +337,11 @@ class SourceDialog(_Dialog):
         if not s.get("dest_id"):
             messagebox.showwarning(APP_NAME, "보낼 Gmail 계정을 고르세요.", parent=self)
             return
+        if s["mark_read"] and any(d["id"] == s["dest_id"] and d.get("type") == "api" for d in self.destinations):
+            messagebox.showwarning(APP_NAME, "읽음 표시는 앱 비밀번호로 연결한 Gmail에서만 됩니다.\n"
+                                   "Google 로그인 방식은 메일을 넣기만 하는 권한이라 읽었는지 알 수 없습니다.",
+                                   parent=self)
+            return
         pw = mail.clean_secret(self.v_pw.get())
         if pw:
             storage.set_secret("src", s["id"], pw)
@@ -347,7 +356,7 @@ class SourceDialog(_Dialog):
 
 
 class SettingsWindow(tk.Toplevel):
-    def __init__(self, root, on_saved):
+    def __init__(self, root, on_saved, self_update=False):
         super().__init__(root)
         self.on_saved = on_saved
         self.title(f"{APP_NAME} 설정")
@@ -382,6 +391,10 @@ class SettingsWindow(tk.Toplevel):
         ttk.Button(f3, text="저장하고 닫기", command=self._close).pack(side="right")
         if storage.guide_path():
             ttk.Button(f3, text="사용 설명서", command=storage.open_guide).pack(side="right", padx=(0, 6))
+        self.v_update = tk.BooleanVar(value=self.cfg.get("auto_update", True))
+        if self_update:  # 스토어 판은 스토어가 업데이트하므로 보여 주지 않는다
+            ttk.Checkbutton(main, text="새 버전이 나오면 자동으로 업데이트", variable=self.v_update).pack(
+                anchor="w", pady=(8, 0))
         self._refresh()
         self.lift()
         self.focus_force()
@@ -493,5 +506,6 @@ class SettingsWindow(tk.Toplevel):
         except ValueError:
             pass
         self.cfg["notify"] = bool(self.v_notify.get())
+        self.cfg["auto_update"] = bool(self.v_update.get())
         self._save()
         self.destroy()

@@ -193,6 +193,30 @@ def _quote_mailbox(name):
     return '"' + enc.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _batches(items, size):
+    items = list(items)
+    return [items[i:i + size] for i in range(0, len(items), size)]
+
+
+def _fetch_many(conn, uids):
+    """여러 메일의 (UID, 읽었는지, Message-ID 머리글)을 한 번에 읽는다. 읽음 상태는 바뀌지 않는다."""
+    typ, data = conn.uid("FETCH", ",".join(u.decode() if isinstance(u, bytes) else str(u) for u in uids),
+                         "(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+    if typ != "OK":
+        raise MailError("메일 상태를 읽지 못했습니다.")
+    out = []
+    data = data or []
+    for i, part in enumerate(data):
+        if isinstance(part, tuple):
+            # 서버에 따라 UID와 FLAGS가 머리글 뒤에 온다
+            tail = data[i + 1] if i + 1 < len(data) and isinstance(data[i + 1], bytes) else b""
+            meta = part[0] + b" " + tail
+            m = re.search(rb"\bUID (\d+)", meta)
+            if m:
+                out.append((int(m.group(1)), b"\\seen" in meta.lower(), part[1]))
+    return out
+
+
 # ---------------------------------------------------------------- 가져올 메일함
 
 class SourceMailbox:
@@ -256,11 +280,39 @@ class SourceMailbox:
 
     def first_uid_since(self, when):
         """그 시각(epoch 초)이 든 날의 전날부터 받은 메일 중 가장 작은 UID. 없으면 None."""
+        uids = self._search(self._since(when))
+        return uids[0] if uids else None
+
+    @staticmethod
+    def _since(when):
         t = time.gmtime(when - 86400)  # SINCE는 날짜 단위이고 시간대가 달라 하루 넉넉히 잡는다
         month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[t.tm_mon - 1]
-        uids = self._search(f"SINCE {t.tm_mday}-{month}-{t.tm_year}")
-        return uids[0] if uids else None
+        return f"SINCE {t.tm_mday}-{month}-{t.tm_year}"
+
+    def unread_ids(self, since, uids):
+        """uids 가운데 그 시각 이후에 받은 안 읽은 메일의 {UID: Message-ID}. 번호가 없는 메일은 뺀다."""
+        found, uids = {}, set(uids)
+        unread = [u for u in self._search("UNSEEN " + self._since(since)) if u in uids]
+        for part in _batches(unread, 100):
+            for uid, _, head in _fetch_many(self.conn, part):
+                mid = message_id(head)
+                if mid:
+                    found[uid] = mid
+        return found
+
+    def mark_seen(self, uids):
+        """메일에 읽음 표시를 한다. 원본 메일함을 바꾸는 유일한 동작이며, 사용자가 켰을 때만 부른다."""
+        typ, _ = self.conn.select(_quote_mailbox(self.folder), readonly=False)
+        if typ != "OK":
+            raise MailError(f"'{self.folder}' 폴더에 읽음 표시를 할 수 없습니다.")
+        _, uv = self.conn.response("UIDVALIDITY")
+        if self.uidvalidity and uv and uv[0] and int(uv[0]) != self.uidvalidity:
+            return  # 그사이 번호 체계가 바뀌었으면 엉뚱한 메일을 건드리지 않는다
+        for part in _batches(uids, 100):
+            typ, _ = self.conn.uid("STORE", ",".join(map(str, part)), "+FLAGS.SILENT", "(\\Seen)")
+            if typ != "OK":
+                raise MailError("원래 메일함에 읽음 표시를 하지 못했습니다.")
 
     def fetch(self, uid):
         """(원본 바이트, 받은 시각) 또는 메일이 사라졌으면 None."""
@@ -288,6 +340,11 @@ class SourceMailbox:
 
 # ---------------------------------------------------------------- Gmail에 넣기
 
+def _searchable(mid):
+    """Gmail 검색식에 그대로 넣어도 안전한 Message-ID인지."""
+    return bool(re.fullmatch(r"[!-~]+", mid)) and not re.search(r'["\\{}()]', mid)
+
+
 class GmailImapDeliverer:
     """Gmail 앱 비밀번호로 IMAP 접속해 받은편지함에 넣는다(읽지 않음 상태)."""
 
@@ -309,19 +366,43 @@ class GmailImapDeliverer:
     def contains(self, raw):
         """이 메일이 Gmail 전체보관함(못 찾으면 받은편지함)에 이미 있으면 True."""
         mid = message_id(raw)
-        if not re.fullmatch(r"[!-~]+", mid) or '"' in mid or "\\" in mid:
+        if not _searchable(mid) or not self._select_all():
             return False  # 번호가 없거나 검색할 수 없는 모양
+        return bool(self._gmail_search(f"rfc822msgid:{mid}"))
+
+    def read_ids(self, mids):
+        """Message-ID 가운데 Gmail에서 읽은 것만 돌려준다."""
+        mids = [m for m in mids if _searchable(m)]
+        if not mids or not self._select_all():
+            return set()
+        read = set()
+        for part in _batches(mids, 15):
+            hits = self._states(part, "is:read ")
+            if hits:
+                # 내가 Gmail에서 보낸 메일이면 보낸 메일(늘 읽음)도 함께 찾아지므로, 모두 읽었을 때만 인정한다
+                states = self._states(sorted({m for m, _ in hits}), "")
+                read |= {m for m, _ in states} - {m for m, seen in states if not seen}
+        return read & set(mids)
+
+    def _states(self, mids, prefix):
+        # Gmail 웹에서 되는 {a b} 식은 IMAP에서 두 개 이상이면 아무것도 찾지 못한다. OR로 써야 한다
+        uids = self._gmail_search(prefix + "(" + " OR ".join("rfc822msgid:" + m for m in mids) + ")")
+        return [(message_id(head), seen) for part in _batches(uids, 100)
+                for _, seen, head in _fetch_many(self.conn, part)]
+
+    def _gmail_search(self, query):
+        typ, data = self.conn.uid("SEARCH", None, "X-GM-RAW", f'"{query}"')
+        return (data[0] or b"").split() if typ == "OK" and data else []
+
+    def _select_all(self):
+        """전체보관함(못 찾으면 받은편지함)을 읽기 전용으로 연다."""
         box = '"INBOX"'
         typ, data = self.conn.list()
         for line in (data or []) if typ == "OK" else []:
             m = re.match(rb'\(([^)]*)\) (?:"[^"]*"|NIL) (.+)$', line) if isinstance(line, bytes) else None
             if m and b"\\all" in m.group(1).lower().split():
                 box = m.group(2).decode("ascii", "replace")
-        typ, _ = self.conn.select(box, readonly=True)
-        if typ != "OK":
-            return False
-        typ, data = self.conn.uid("SEARCH", None, "X-GM-RAW", f'"rfc822msgid:{mid}"')
-        return typ == "OK" and bool((data[0] or b"").split())
+        return self.conn.select(box, readonly=True)[0] == "OK"
 
     def close(self):
         if self.conn is not None:

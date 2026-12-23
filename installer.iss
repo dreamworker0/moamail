@@ -53,11 +53,18 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#ExeName}"; Description: "모아메일 실행"; Flags: nowait postinstall skipifsilent
+; 자동 업데이트(/UPDATED=1)는 조용히 설치하므로 위 줄이 건너뛰어진다. 설치가 끝나면 앱을 다시 켠다.
+Filename: "{app}\{#ExeName}"; Flags: nowait skipifnotsilent; Check: IsSelfUpdate
 Filename: "{app}\사용설명서.html"; Description: "사용 설명서 열기"; Flags: nowait postinstall skipifsilent shellexec unchecked
 
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+
+function IsSelfUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATED|0}') = '1';
+end;
 
 procedure StopApp();
 var

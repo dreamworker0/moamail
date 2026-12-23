@@ -14,7 +14,7 @@ from tkinter import messagebox
 
 import pystray
 
-from . import APP_ID, APP_NAME, VERSION, storage
+from . import APP_ID, APP_NAME, VERSION, mail, storage, updater
 from .engine import SyncEngine
 from .icon import make_icon
 from .settings_ui import SettingsWindow
@@ -88,6 +88,11 @@ def is_installed():
     return getattr(sys, "frozen", False) and os.path.exists(os.path.join(storage.app_dir(), "unins000.exe"))
 
 
+def can_self_update():
+    """설치 파일로 설치한 경우에만 스스로 업데이트한다. 스토어 판은 스토어가 업데이트한다."""
+    return not PACKAGED and is_installed()
+
+
 def refresh_autostart():
     """자동 실행이 켜져 있는데 예전 위치·이름의 실행 파일을 가리키면 지금 실행 파일로 고친다.
     (프로그램 폴더를 옮기거나 이름이 바뀐 뒤 한 번 실행하면 자동으로 맞춰진다.)"""
@@ -106,6 +111,7 @@ def refresh_autostart():
 
 # ---------------------------------------------------------------- 아이콘 그림
 
+UPDATE_INTERVAL = 86400  # 새 버전 확인 간격(초)
 TRAY_SIZE = 32  # 알림 영역은 16~24px로 보이므로 작은 크기용 그림을 쓴다
 
 def set_window_icon(root):
@@ -134,6 +140,9 @@ class TrayApp:
         self.status = "시작하는 중…"
         self.last_errors = []
         self.settings_win = None
+        self.release = None  # 찾아 둔 새 버전
+        self.next_update_check = 0.0
+        self.want_update = False  # 메뉴에서 업데이트를 눌렀는지
         self.icon = pystray.Icon(APP_ID, make_icon("ok", TRAY_SIZE), APP_NAME, menu=self._menu())
 
     def _set_font(self):
@@ -154,6 +163,8 @@ class TrayApp:
             I("설정…", lambda *_: self.ui_queue.put("settings")),
             I("기록 보기", self._on_open_log),
             I("사용 설명서", self._on_open_guide, visible=lambda _: storage.guide_path() is not None),
+            I(lambda _: f"새 버전 {self.release.version} 설치" if self.release else "새 버전 확인",
+              self._on_update, visible=lambda _: can_self_update()),
             I("Windows 시작 시 자동 실행", self._on_autostart, checked=lambda _: autostart_enabled(),
               visible=lambda _: not PACKAGED),
             I("Windows 시작 시 자동 실행 설정…", lambda *_: os.startfile(STARTUP_SETTINGS),
@@ -179,6 +190,10 @@ class TrayApp:
         except OSError as exc:
             log.error("자동 실행 설정 실패: %s", exc)
         self.icon.update_menu()
+
+    def _on_update(self, *_):
+        self.want_update = True
+        self.wake.set()
 
     def _on_open_guide(self, *_):
         storage.open_guide()
@@ -209,10 +224,16 @@ class TrayApp:
     # ---- 동기화 스레드
     def _worker(self):
         time.sleep(2)  # 시작 직후 네트워크가 준비될 시간을 조금 준다
+        if can_self_update() and updater.finish():
+            log.info("버전 %s(으)로 업데이트했습니다.", VERSION)
+            self._notify(APP_NAME, f"버전 {VERSION}으로 업데이트했습니다.")
         while not self.stop.is_set():
-            if not self.paused or self.force:
+            if self.want_update:
+                self._update(asked=True)
+            elif not self.paused or self.force:
                 self.force = False
                 self._sync()
+                self._update()
             cfg = storage.load_config()
             self.wake.wait(max(1, int(cfg.get("interval_minutes", 10))) * 60)
             self.wake.clear()
@@ -246,6 +267,42 @@ class TrayApp:
         if copied and cfg.get("notify", True):
             self._notify(APP_NAME, f"새 메일 {copied}통을 Gmail로 가져왔습니다.")
         self._update_icon()
+
+    # ---- 업데이트 (설치 파일판만). 동기화와 같은 스레드에서 하므로 메일을 넣는 도중에 꺼지지 않는다
+    def _update(self, asked=False):
+        """하루에 한 번 새 버전을 확인하고, 자동 업데이트가 켜져 있으면 설치한다. asked: 메뉴에서 직접 눌렀을 때."""
+        self.want_update = False
+        if not can_self_update() or self.stop.is_set():
+            return
+        auto = storage.load_config().get("auto_update", True)
+        if not asked and (not auto or time.time() < self.next_update_check):
+            return
+        self.next_update_check = time.time() + UPDATE_INTERVAL
+        try:
+            self.release = updater.check()
+            self.icon.update_menu()
+            if self.release is None:
+                if asked:
+                    self._notify(APP_NAME, f"지금 쓰는 {VERSION}이 최신 버전입니다.")
+                return
+            if not asked and updater.recently_tried(self.release):
+                return
+            if self.settings_win is not None:  # 설정을 고치는 중이면 입력한 내용이 사라지지 않게 미룬다
+                self.next_update_check = 0.0
+                if asked:
+                    self._notify(APP_NAME, "설정 창을 닫은 뒤 다시 눌러 주세요.")
+                return
+            log.info("새 버전 %s을(를) 받습니다.", self.release.version)
+            self._notify(APP_NAME, f"새 버전 {self.release.version}을 설치합니다. 끝나면 자동으로 다시 켜집니다.")
+            path = updater.download(self.release, self.stop)
+            updater.install(path, self.release, autostart_enabled())
+        except Exception as exc:
+            log.warning("업데이트 실패: %s", mail.friendly_error(exc))
+            if asked:
+                self._notify("업데이트하지 못했습니다", mail.friendly_error(exc)[:250])
+        else:
+            self.ui_queue.put("quit")
+            self.stop.set()
 
     def _notify(self, title, msg):
         try:
@@ -289,7 +346,13 @@ class TrayApp:
             self.settings_win.lift()
             self.settings_win.focus_force()
             return
-        self.settings_win = SettingsWindow(self.root, on_saved=self._on_settings_saved)
+        self.settings_win = SettingsWindow(self.root, on_saved=self._on_settings_saved,
+                                           self_update=can_self_update())
+        self.settings_win.bind("<Destroy>", self._on_settings_closed)
+
+    def _on_settings_closed(self, event):
+        if event.widget is self.settings_win:
+            self.settings_win = None
 
     def _on_settings_saved(self):
         self.force = True
