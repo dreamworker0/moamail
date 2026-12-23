@@ -3,6 +3,8 @@
 #define ExeName "MoaMail.exe"
 ; 자동 실행 등록 이름: 앱 내부 식별 이름(APP_ID)과 같아야 한다.
 #define RunValue "MailFetcher"
+; Microsoft Store 판의 패키지 이름 (tools/make_msix.py 의 IDENTITY_NAME 과 같아야 한다)
+#define StorePackage "B7A3495E.2909DFDAC041"
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
@@ -64,6 +66,34 @@ const
 function IsSelfUpdate(): Boolean;
 begin
   Result := ExpandConstant('{param:UPDATED|0}') = '1';
+end;
+
+{ 이 사용자에게 Microsoft Store 판 모아메일이 설치되어 있는지 }
+function StoreVersionInstalled(): Boolean;
+var
+  names: TArrayOfString;
+  i: Integer;
+begin
+  Result := False;
+  if RegGetSubkeyNames(HKCU, 'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages', names) then
+    for i := 0 to GetArrayLength(names) - 1 do
+      if Pos('{#StorePackage}_', names[i]) = 1 then
+      begin
+        Result := True;
+        exit;
+      end;
+end;
+
+{ Store 판과 설정을 따로 쓰므로, 업데이트인 줄 알고 설치하면 설정이 사라진 것처럼 보인다. 먼저 묻는다. }
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+  if IsSelfUpdate() or not StoreVersionInstalled() then exit;
+  Result := SuppressibleMsgBox('이 PC에는 Microsoft Store에서 받은 모아메일이 이미 있습니다.' + #13#10 +
+      '업데이트는 Microsoft Store 앱의 "다운로드" 화면에서 받으세요.' + #13#10#13#10 +
+      '이 파일로 설치하면 모아메일이 하나 더 설치됩니다. 지금 쓰는 계정 설정은 넘어오지 않고, ' +
+      '둘 다 쓰면 같은 메일이 두 번 들어올 수 있습니다.' + #13#10#13#10 +
+      '그래도 따로 설치할까요?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
 end;
 
 procedure StopApp();
