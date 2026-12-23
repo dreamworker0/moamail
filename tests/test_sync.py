@@ -45,12 +45,13 @@ class FakeServerMailbox:
         return "OK", [b"LOGIN completed"]
 
     def select(self, mailbox, readonly=False):
+        if "appended" in self.srv:  # Gmail
+            assert readonly or mailbox == "INBOX", "Gmail은 라벨을 붙일 때 받은편지함만 쓰기로 연다"
+            self.srv["selected"] = mailbox
+            return "OK", [b"1"]
         if not readonly:
             assert self.srv.get("writable"), "원본 메일함은 읽기 전용으로 열어야 한다"
         self.readonly = readonly
-        if "appended" in self.srv:  # Gmail
-            self.srv["selected"] = mailbox
-            return "OK", [b"1"]
         self.untagged["UIDVALIDITY"] = [str(self.srv["uidvalidity"]).encode()]
         return "OK", [str(len(self.srv["msgs"])).encode()]
 
@@ -64,6 +65,14 @@ class FakeServerMailbox:
     def uid(self, cmd, *args):
         if "appended" in self.srv:
             box, read = self.srv["appended"], self.srv.setdefault("read", set())
+            if cmd == "STORE":
+                assert args[1] == "+X-GM-LABELS" and self.srv["selected"] == "INBOX"
+                if self.srv.get("fail_label"):
+                    raise self.srv["fail_label"]
+                if self.srv.pop("late", False):
+                    return "OK", [None]
+                self.srv.setdefault("labels", {}).setdefault(int(args[0]), []).append(args[2])
+                return "OK", [b"1 (X-GM-LABELS (x))"]
             if cmd == "FETCH":
                 return "OK", self._heads({int(u): box[int(u) - 1][2] for u in args[0].split(",")}, read)
             assert args[1] == "X-GM-RAW"
@@ -129,7 +138,10 @@ class FakeServerMailbox:
         self.srv["appended"].append((mailbox, date_time, message))
         if self.srv.pop("drop_after", False):  # 받아 놓고 대답 전에 끊김
             raise TimeoutError("timed out")
-        return "OK", [b"APPEND completed"]
+        return "OK", [b"[APPENDUID 9 %d] (Success)" % len(self.srv["appended"])]
+
+    def noop(self):
+        return "OK", [None]
 
     def logout(self):
         return "BYE", []
@@ -327,6 +339,45 @@ class SyncTest(unittest.TestCase):
         self.renumber(no_since=True)
         r = self.run_sync()
         self.assertEqual((r.errors, r.copied), ([], 0))
+
+    def label_run(self, label="업무/네이버", **gmail):
+        self.cfg["sources"] = [dict(self.cfg["sources"][0], label=label)]
+        self.run_sync()
+        srv = FakeServerMailbox.servers
+        for n in (3, 4):
+            srv["imap.naver.com"]["msgs"][n] = msg(n)
+        srv["imap.gmail.com"].update(gmail)
+        return self.run_sync(), srv["imap.gmail.com"].get("labels", {})
+
+    def test_label_added_to_each_mail(self):
+        r, labels = self.label_run()
+        want = ["(" + mail._quote_mailbox("업무/네이버") + ")"]
+        self.assertEqual((r.errors, r.copied, labels), ([], 2, {1: want, 2: want}))
+
+    def test_no_label_by_default(self):
+        self.assertEqual(self.label_run(label="")[1], {})
+
+    def test_label_retried_when_mail_not_visible_yet(self):
+        r, labels = self.label_run(late=True)
+        self.assertEqual((r.errors, len(labels)), ([], 2))
+
+    def test_label_failure_does_not_lose_or_repeat_mail(self):
+        for exc in (imaplib.IMAP4.error("bad label"), imaplib.IMAP4.abort("closed"), OSError("x")):
+            with self.subTest(exc):
+                self.setUp_again()
+                r, _ = self.label_run(fail_label=exc)
+                self.assertEqual((r.copied, len(self.gmail)), (2, 2))
+                self.assertIn("라벨", r.errors[0])
+                self.assertEqual(self.run_sync().copied, 0)
+
+    def setUp_again(self):
+        self.tearDown()
+        self.setUp()
+
+    def test_result_has_id_and_time(self):
+        SECRETS["src:nv"] = "wrong"
+        r = {x.id: x for x in self.run_sync().results}
+        self.assertTrue(r["nv"].error and r["nv"].at and r["dm"].at)
 
     def read_setup(self, mark=True):
         """네이버의 안 읽은 메일: 1은 모아메일이 넣지 않은 옛 메일, 3·4는 모아메일이 Gmail에 넣은 메일."""
@@ -551,6 +602,23 @@ class AppUpdateTest(unittest.TestCase):
         self.t._update()
         self.m["install"].assert_not_called()
         self.assertFalse(self.t.stop.is_set())
+
+
+class LabelAndStatusTest(unittest.TestCase):
+    def test_clean_label(self):
+        for raw, want in (("  네이버 ", "네이버"), ("업무 / 네이버/", "업무/네이버"), ("\\Inbox", "Inbox"),
+                          ("a\u200bb\n c", "ab c"), (" / ", ""), (None, "")):
+            self.assertEqual(mail.clean_label(raw), want)
+
+    def test_status_text(self):
+        from mailfetcher.settings_ui import status_text
+        at = time.mktime((2026, 12, 23, 20, 33, 0, 0, 0, -1))
+        res = engine.SourceResult
+        self.assertEqual(status_text({"enabled": False}, None), "사용 안 함")
+        self.assertEqual(status_text({}, None), "아직 확인 전")
+        self.assertEqual(status_text({}, res("a", at=at)), "20:33 정상")
+        self.assertEqual(status_text({}, res("a", copied=2, at=at)), "20:33 새 메일 2통")
+        self.assertEqual(status_text({}, res("a", copied=2, error="x", at=at)), "20:33 오류")
 
 
 class Utf7Test(unittest.TestCase):

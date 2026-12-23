@@ -72,6 +72,12 @@ def check_gmail_app_password(pw):
     return None
 
 
+def clean_label(name):
+    """Gmail 라벨 이름을 다듬는다. '업무/네이버'처럼 쓰면 하위 라벨이 된다."""
+    name = re.sub(r"\s+", " ", (name or "").translate({ord(c): None for c in _INVISIBLE + "\\"}))
+    return "/".join(p for p in (x.strip() for x in name.split("/")) if p)[:200].rstrip("/ ")
+
+
 class MailError(Exception):
     """사용자에게 그대로 보여 줄 수 있는 한국어 오류."""
 
@@ -353,15 +359,41 @@ class GmailImapDeliverer:
         self.password = clean_app_password(password)
         self.timeout = timeout
         self.conn = None
+        self._inbox_open = False  # 라벨을 붙이려고 받은편지함을 열어 두었는지
 
     def open(self):
         self.conn = open_imap(GMAIL_IMAP_HOST, 993, self.timeout)
         self.conn.login(self.email, self.password)
 
-    def deliver(self, raw, when):
+    def deliver(self, raw, when, label=""):
+        """받은편지함에 넣는다. 메일은 들어갔는데 라벨만 못 붙였으면 예외 대신 그 이유를 돌려준다."""
         typ, data = self.conn.append("INBOX", None, when, raw)
         if typ != "OK":
             raise append_error(data)
+        if not label:
+            return None
+        try:
+            return self._add_label(data, label)
+        except (imaplib.IMAP4.error, OSError) as exc:
+            return str(exc)  # 여기서 예외를 내면 이미 들어간 메일을 다시 넣게 된다
+
+    def _add_label(self, append_data, label):
+        m = re.search(rb"APPENDUID \d+ (\d+)", b" ".join(x for x in append_data or [] if isinstance(x, bytes)))
+        if not m:
+            return "Gmail이 메일 번호를 알려 주지 않았습니다."
+        if not self._inbox_open:
+            if self.conn.select("INBOX")[0] != "OK":
+                return "받은편지함을 열지 못했습니다."
+            self._inbox_open = True
+        for _ in range(2):
+            # 없는 라벨은 Gmail이 만들어 준다. 읽지 않음 상태는 바뀌지 않는다
+            typ, data = self.conn.uid("STORE", m.group(1).decode(), "+X-GM-LABELS", f"({_quote_mailbox(label)})")
+            if typ != "OK":
+                return " ".join(x.decode("utf-8", "replace") for x in data or [] if isinstance(x, bytes)) or typ
+            if data and data[0]:
+                return None
+            self.conn.noop()  # 방금 넣은 메일이 아직 안 보이면 목록을 새로 받고 한 번 더
+        return "방금 넣은 메일을 찾지 못했습니다."
 
     def contains(self, raw):
         """이 메일이 Gmail 전체보관함(못 찾으면 받은편지함)에 이미 있으면 True."""
@@ -396,6 +428,7 @@ class GmailImapDeliverer:
 
     def _select_all(self):
         """전체보관함(못 찾으면 받은편지함)을 읽기 전용으로 연다."""
+        self._inbox_open = False
         box = '"INBOX"'
         typ, data = self.conn.list()
         for line in (data or []) if typ == "OK" else []:
@@ -470,7 +503,8 @@ class GmailApiDeliverer:
         creds = _load_api_creds(self.dest_id)
         self.service = build("gmail", "v1", credentials=creds, cache_discovery=False)
 
-    def deliver(self, raw, when):
+    def deliver(self, raw, when, label=""):
+        """받은편지함에 넣는다. 메일을 넣기만 하는 권한이라 라벨은 붙이지 않는다."""
         import httplib2
         from google.auth.exceptions import GoogleAuthError, RefreshError
         from googleapiclient.errors import HttpError

@@ -1,6 +1,7 @@
 """설정 창(tkinter): 받을 Gmail 계정, 가져올 메일 계정, 확인 간격."""
 import logging
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -215,8 +216,8 @@ class SourceDialog(_Dialog):
         self.is_new = src is None
         self.src = dict(src or {"id": storage.new_id(), "provider": "naver", "folder": "INBOX",
                                 "initial": "new", "enabled": True,
-                                **{k: v for k, v in storage.PROVIDERS["naver"].items() if k != "label"},
-                                "name": "네이버 메일"})
+                                **{k: v for k, v in storage.PROVIDERS["naver"].items() if k in ("host", "port")},
+                                "name": "네이버 메일", "label": storage.PROVIDERS["naver"]["tag"]})
         self.destinations = destinations
         b = self.body
         self.v_name = tk.StringVar(value=self.src.get("name", ""))
@@ -226,6 +227,7 @@ class SourceDialog(_Dialog):
         self.v_user = tk.StringVar(value=self.src.get("user", ""))
         self.v_pw = tk.StringVar()
         self.v_folder = tk.StringVar(value=self.src.get("folder", "INBOX"))
+        self.v_label = tk.StringVar(value=self.src.get("label", ""))
         dest_names = [d["name"] + f"  ({d['email']})" for d in destinations]
         self.v_dest = tk.StringVar()
         for i, d in enumerate(destinations):
@@ -257,17 +259,19 @@ class SourceDialog(_Dialog):
                  hint="받은편지함은 INBOX")
         self.row(9, "보낼 Gmail", ttk.Combobox(b, textvariable=self.v_dest, values=dest_names,
                                                 state="readonly", width=37))
+        self.row(10, "Gmail 라벨", ttk.Entry(b, textvariable=self.v_label, width=40),
+                 hint="비워 두면 붙이지 않음 · 앱 비밀번호로 연결한 Gmail만")
         if self.is_new:
             inf = ttk.Frame(b)
             ttk.Radiobutton(inf, text="지금 이후에 오는 메일만 (권장)", value="new",
                             variable=self.v_initial).pack(anchor="w")
             ttk.Radiobutton(inf, text="받은편지함에 있는 기존 메일도 모두",
                             value="all", variable=self.v_initial).pack(anchor="w")
-            self.row(10, "처음 가져올 때", inf)
+            self.row(12, "처음 가져올 때", inf)
         ttk.Checkbutton(b, text="이 계정 사용", variable=self.v_enabled).grid(
-            row=11, column=1, sticky="w", **PAD)
+            row=13, column=1, sticky="w", **PAD)
         ttk.Checkbutton(b, text="Gmail에서 읽으면 이 메일함에도 읽음 표시", variable=self.v_mark).grid(
-            row=12, column=1, sticky="w", **PAD)
+            row=14, column=1, sticky="w", **PAD)
 
         bf = ttk.Frame(b)
         ttk.Button(bf, text="연결 테스트", command=self._test).pack(side="left")
@@ -275,9 +279,9 @@ class SourceDialog(_Dialog):
             ttk.Button(bf, text="도움말", command=storage.open_guide).pack(side="left", padx=4)
         ttk.Button(bf, text="취소", command=self.destroy).pack(side="right")
         ttk.Button(bf, text="확인", command=self._ok).pack(side="right", padx=4)
-        bf.grid(row=13, column=0, columnspan=2, sticky="we", pady=(12, 0))
+        bf.grid(row=15, column=0, columnspan=2, sticky="we", pady=(12, 0))
         self.l_status = ttk.Label(b, text="", wraplength=520, justify="left")
-        self.l_status.grid(row=14, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.l_status.grid(row=16, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
     def _provider_key(self):
         for k, p in storage.PROVIDERS.items():
@@ -294,6 +298,10 @@ class SourceDialog(_Dialog):
             if not self.v_name.get().strip() or self.v_name.get() in [
                     x["label"] for x in storage.PROVIDERS.values()]:
                 self.v_name.set(p["label"])
+        # 라벨을 직접 고쳐 쓰지 않았을 때만 고른 서비스 이름으로 바꾼다 (이미 쓰던 계정의 빈칸은 그대로 둔다)
+        if self.v_label.get().strip() in [x["tag"] for x in storage.PROVIDERS.values()] and (
+                self.is_new or self.v_label.get().strip()):
+            self.v_label.set(p["tag"])
 
     def _collect(self):
         s = dict(self.src)
@@ -309,6 +317,7 @@ class SourceDialog(_Dialog):
         s["initial"] = self.v_initial.get()
         s["enabled"] = bool(self.v_enabled.get())
         s["mark_read"] = bool(self.v_mark.get())
+        s["label"] = mail.clean_label(self.v_label.get())
         names = [d["name"] + f"  ({d['email']})" for d in self.destinations]
         if self.v_dest.get() in names:
             s["dest_id"] = self.destinations[names.index(self.v_dest.get())]["id"]
@@ -355,9 +364,22 @@ class SourceDialog(_Dialog):
         self.destroy()
 
 
+def status_text(src, res):
+    """계정 목록의 '상태' 칸 글자."""
+    if not src.get("enabled", True):
+        return "사용 안 함"
+    if res is None or not res.at:
+        return "아직 확인 전"
+    when = time.strftime("%H:%M", time.localtime(res.at))
+    if res.error:
+        return f"{when} 오류"
+    return f"{when} 새 메일 {res.copied}통" if res.copied else f"{when} 정상"
+
+
 class SettingsWindow(tk.Toplevel):
-    def __init__(self, root, on_saved, self_update=False):
+    def __init__(self, root, on_saved, self_update=False, results=None):
         super().__init__(root)
+        self.results = results if results is not None else {}  # 계정 id → 마지막 SourceResult (앱이 갱신)
         self.on_saved = on_saved
         self.title(f"{APP_NAME} 설정")
         self.minsize(640, 520)
@@ -375,12 +397,13 @@ class SettingsWindow(tk.Toplevel):
 
         f2 = ttk.LabelFrame(main, text=" 2. 가져올 메일 계정 ", padding=8)
         f2.pack(fill="both", expand=True, pady=(10, 0))
-        self.t_src = self._tree(f2, ("name", "user", "dest", "on"),
-                                ("이름", "아이디", "보낼 Gmail", "사용"), (140, 180, 200, 50))
+        self.t_src = self._tree(f2, ("name", "user", "dest", "status"),
+                                ("이름", "아이디", "보낼 Gmail", "상태"), (125, 185, 110, 150))
         self._buttons(f2, self._add_src, self._edit_src, self._del_src)
+        self.l_error = ttk.Label(main, foreground="#b00020", wraplength=760, justify="left")
         self.t_src.bind("<Double-1>", lambda e: self._edit_src())
 
-        f3 = ttk.Frame(main)
+        f3 = self.f_bottom = ttk.Frame(main)
         f3.pack(fill="x", pady=(10, 0))
         ttk.Label(f3, text="확인 간격(분)").pack(side="left")
         self.v_interval = tk.StringVar(value=str(self.cfg.get("interval_minutes", 10)))
@@ -396,6 +419,7 @@ class SettingsWindow(tk.Toplevel):
             ttk.Checkbutton(main, text="새 버전이 나오면 자동으로 업데이트", variable=self.v_update).pack(
                 anchor="w", pady=(8, 0))
         self._refresh()
+        self._watch_status()
         self.lift()
         self.focus_force()
 
@@ -424,7 +448,31 @@ class SettingsWindow(tk.Toplevel):
         for s in self.cfg["sources"]:
             dn = dests.get(s.get("dest_id"), {}).get("name", "(없음)")
             self.t_src.insert("", "end", iid=s["id"],
-                              values=(s["name"], s["user"], dn, "예" if s.get("enabled", True) else "아니오"))
+                              values=(s["name"], s["user"], dn, status_text(s, self.results.get(s["id"]))))
+        self._show_errors()
+
+    def _watch_status(self):
+        """창이 열려 있는 동안 상태 칸을 새로 고친다(고른 줄은 그대로 둔다)."""
+        for s in self.cfg["sources"]:
+            if self.t_src.exists(s["id"]):
+                self.t_src.set(s["id"], "status", status_text(s, self.results.get(s["id"])))
+        self._show_errors()
+        self._watch_id = self.after(1000, self._watch_status)
+
+    def destroy(self):
+        self.after_cancel(self._watch_id)
+        super().destroy()
+
+    def _show_errors(self):
+        lines = [f"{s['name']}: {r.error}" for s in self.cfg["sources"]
+                 if s.get("enabled", True) and (r := self.results.get(s["id"])) and r.error]
+        if self.l_error.cget("text") == "\n".join(lines):
+            return
+        self.l_error.config(text="\n".join(lines))
+        if lines:
+            self.l_error.pack(anchor="w", pady=(6, 0), before=self.f_bottom)
+        else:
+            self.l_error.pack_forget()
 
     def _save(self):
         storage.save_config(self.cfg)

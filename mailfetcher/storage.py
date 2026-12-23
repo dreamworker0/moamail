@@ -13,10 +13,10 @@ import keyring.errors
 from . import APP_ID
 
 PROVIDERS = {
-    "naver": {"label": "네이버 메일", "host": "imap.naver.com", "port": 993},
-    "daum": {"label": "다음(한메일)", "host": "imap.daum.net", "port": 993},
-    "nate": {"label": "네이트 메일", "host": "imap.nate.com", "port": 993},
-    "custom": {"label": "직접 입력", "host": "", "port": 993},
+    "naver": {"label": "네이버 메일", "tag": "네이버", "host": "imap.naver.com", "port": 993},
+    "daum": {"label": "다음(한메일)", "tag": "다음", "host": "imap.daum.net", "port": 993},
+    "nate": {"label": "네이트 메일", "tag": "네이트", "host": "imap.nate.com", "port": 993},
+    "custom": {"label": "직접 입력", "tag": "", "host": "", "port": 993},
 }
 
 DEFAULT_CONFIG = {

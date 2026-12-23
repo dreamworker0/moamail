@@ -25,6 +25,7 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2027년 1월�
 - PC를 켜면 자동으로 실행되어 화면 오른쪽 아래 알림 영역에 머뭅니다.
 - **10분마다** 새 메일을 확인해 Gmail 받은편지함에 넣습니다. PC가 꺼져 있던 동안 온 메일은 켤 때 가져옵니다.
 - 원본 메일은 네이버·다음·네이트에 **그대로 남습니다**. 원하면 Gmail에서 읽은 메일을 원래 메일함에도 읽음으로 표시할 수 있습니다(기본은 꺼짐).
+- 가져온 메일에 "네이버", "다음" 같은 **Gmail 라벨**을 자동으로 붙일 수 있습니다.
 - 메일 계정마다 보낼 Gmail을 고를 수 있습니다. 예: 네이버 → 개인 Gmail, 다음 → 업무 Gmail
 - 관리자 권한 없이 설치되고, 설정 화면은 한국어입니다.
 
@@ -35,7 +36,7 @@ Gmail의 "다른 계정에서 메일 확인하기(POP3)" 기능이 2027년 1월�
 > ▶️ **영상으로 보기:** [설치와 사용법 (8분 27초)](https://youtu.be/FmCzVN5PZr8) · [네이버 메일 설정 (1분 42초)](https://youtu.be/j5gWp2Dw9rU) · [다음(한메일) 메일 설정 (1분 34초)](https://youtu.be/7ukprtV09Xs)
 
 1. **Microsoft Store**에서 [모아메일](https://apps.microsoft.com/detail/9P6XSV1SQCQZ)을 받아 설치합니다. 경고 창 없이 설치되고, 업데이트도 스토어가 알아서 해 줍니다.
-   - 스토어를 쓸 수 없다면 [Releases](https://github.com/dreamworker0/moamail/releases/latest)의 **Assets**에서 `MoaMail-Setup-1.4.0.exe`처럼 `MoaMail-Setup`으로 시작하는 파일을 내려받아 실행해도 됩니다.
+   - 스토어를 쓸 수 없다면 [Releases](https://github.com/dreamworker0/moamail/releases/latest)의 **Assets**에서 `MoaMail-Setup-1.5.0.exe`처럼 `MoaMail-Setup`으로 시작하는 파일을 내려받아 실행해도 됩니다.
      뒤의 숫자는 버전입니다. `Source code`는 개발자용이니 내려받지 않아도 됩니다.
      "Windows의 PC 보호" 경고가 나오면 **추가 정보 → 실행**을 누릅니다. 코드 서명 인증서가 없는 무료 프로그램이라 나오는 경고입니다.
 2. Gmail **앱 비밀번호**를 만듭니다: <https://myaccount.google.com/apppasswords>

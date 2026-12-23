@@ -139,6 +139,7 @@ class TrayApp:
         self.busy = False
         self.status = "시작하는 중…"
         self.last_errors = []
+        self.results = {}  # 계정 id → 마지막 확인 결과 (설정 창의 '상태' 칸)
         self.settings_win = None
         self.release = None  # 찾아 둔 새 버전
         self.next_update_check = 0.0
@@ -254,6 +255,7 @@ class TrayApp:
             report, errors = None, [str(exc)]
         else:
             errors = report.errors
+            self.results.update({r.id: r for r in report.results})
         self.busy = False
         now = time.strftime("%H:%M")
         copied = report.copied if report else 0
@@ -347,7 +349,7 @@ class TrayApp:
             self.settings_win.focus_force()
             return
         self.settings_win = SettingsWindow(self.root, on_saved=self._on_settings_saved,
-                                           self_update=can_self_update())
+                                           self_update=can_self_update(), results=self.results)
         self.settings_win.bind("<Destroy>", self._on_settings_closed)
 
     def _on_settings_closed(self, event):

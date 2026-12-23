@@ -22,6 +22,8 @@ class SourceResult:
     name: str
     copied: int = 0
     marked: int = 0
+    id: str = ""
+    at: float = 0.0  # 확인을 마친 시각
     error: str = ""
 
 
@@ -59,13 +61,14 @@ class SyncEngine:
                     break
                 if not src.get("enabled", True):
                     continue
-                res = SourceResult(src.get("name") or src.get("user", "?"))
+                res = SourceResult(src.get("name") or src.get("user", "?"), id=src.get("id", ""))
                 report.results.append(res)
                 try:
                     self._sync_source(src, dests, deliverers, state, res, stop_event)
                 except Exception as exc:  # 한 계정이 실패해도 다음 계정은 계속
                     res.error = mail.friendly_error(exc)
                     log.warning("[%s] 오류: %s", res.name, res.error)
+                res.at = time.time()
                 if res.copied:
                     log.info("[%s] 새 메일 %d통 복사", res.name, res.copied)
                 if res.marked:
@@ -117,7 +120,7 @@ class SyncEngine:
                     item = mb.fetch(uid)
                     if item is not None and not (
                             recovering and mail.message_key(item[0]) in st.get("seen", [])):
-                        self._copy(uid, item, dest, deliverers, state, st, res)
+                        self._copy(uid, item, dest, deliverers, state, st, res, src.get("label", ""))
                 st["last_uid"] = uid
                 storage.save_state(state)
 
@@ -184,7 +187,7 @@ class SyncEngine:
         sent = mail.sent_time(raw)
         return sent is not None and sent < since - LATE_MARGIN
 
-    def _copy(self, uid, item, dest, deliverers, state, st, res):
+    def _copy(self, uid, item, dest, deliverers, state, st, res, label=""):
         """메일 한 통을 넣는다. 나중에 다시 시도해야 하면 예외를 내고, 건너뛸 메일이면 그냥 돌아온다."""
         raw, when = item
         key = mail.message_key(raw)
@@ -197,8 +200,11 @@ class SyncEngine:
             else:
                 st["pending"] = key
                 storage.save_state(state)
-                deliverer.deliver(raw, when)
+                problem = deliverer.deliver(raw, when, label)
                 res.copied += 1
+                if problem:
+                    log.warning("[%s] 라벨 '%s'을(를) 붙이지 못했습니다: %s", res.name, label, problem)
+                    res.error = f"메일은 가져왔지만 Gmail 라벨 '{label}'을(를) 붙이지 못했습니다."
         except Exception as exc:
             deliverers.pop(dest["id"], None)  # 다음엔 새로 연결
             deliverer.close()
