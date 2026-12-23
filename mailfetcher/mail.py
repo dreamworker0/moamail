@@ -1,5 +1,8 @@
 """IMAP으로 메일 읽기(네이버·다음)와 Gmail에 넣기(IMAP 앱 비밀번호 / Gmail API)."""
 import base64
+import email.parser
+import email.utils
+import hashlib
 import imaplib
 import io
 import json
@@ -75,6 +78,70 @@ class MailError(Exception):
 
 class NeedLogin(MailError):
     pass
+
+
+class DeliveryBlocked(MailError):
+    """용량 초과·사용량 제한처럼 Gmail 계정 쪽 문제. 메일 탓이 아니므로 절대 건너뛰지 않는다."""
+
+
+class DeliveryTemporary(MailError):
+    """Gmail 서버의 일시적인 오류. 오래 기다린 뒤에도 같은 메일만 실패하면 건너뛴다."""
+
+
+QUOTA_MESSAGE = ("Gmail 저장 공간이 가득 찼습니다. 공간을 비우면 이어서 가져옵니다. "
+                 "그동안 온 메일은 원래 메일함에 그대로 있습니다.")
+
+
+def append_error(data):
+    """Gmail이 APPEND를 거절한 응답을 오류 종류로 나눈다."""
+    text = " ".join(d.decode("utf-8", "replace") if isinstance(d, bytes) else str(d) for d in data or [])
+    low = text.lower()
+    if "quota" in low:
+        return DeliveryBlocked(QUOTA_MESSAGE)
+    if any(w in low for w in ("throttled", "bandwidth", "too many")):
+        return DeliveryBlocked(f"Gmail 사용량 제한에 걸렸습니다. 잠시 뒤 다시 시도합니다. ({text})")
+    if any(w in low for w in ("unavailable", "temporary", "try again", "system error",
+                              "server error", "internal error")):
+        return DeliveryTemporary(f"Gmail 서버에 일시적인 문제가 있습니다. 다시 시도합니다. ({text})")
+    return MailError(f"Gmail에 넣지 못했습니다: {text}")
+
+
+def api_error(status, text):
+    """Gmail API 오류(HTTP 상태 코드)를 오류 종류로 나눈다."""
+    if status == 401:
+        return NeedLogin("Google 로그인이 만료되었습니다. 설정에서 다시 로그인해 주세요.")
+    if status in (403, 429):
+        if "storage" in text.lower():
+            return DeliveryBlocked(QUOTA_MESSAGE)
+        return DeliveryBlocked(f"Gmail이 요청을 막았습니다. 잠시 뒤 다시 시도합니다. ({text})")
+    if status >= 500:
+        return DeliveryTemporary(f"Gmail 서버에 일시적인 문제가 있습니다. 다시 시도합니다. ({text})")
+    return MailError(f"Gmail에 넣지 못했습니다: {text}")
+
+
+# ---------------------------------------------------------------- 메일 머리글
+
+def _headers(raw):
+    m = re.search(rb"\r?\n\r?\n", raw)
+    return email.parser.BytesHeaderParser().parsebytes(raw[:m.end()] if m else raw)
+
+
+def message_id(raw):
+    return str(_headers(raw).get("Message-ID") or "").strip()
+
+
+def message_key(raw):
+    """같은 메일인지 알아보는 짧은 값(해시). 메일 내용은 이 값에서 되살릴 수 없다."""
+    mid = message_id(raw)
+    return hashlib.sha256(mid.encode("utf-8", "replace") if mid else raw).hexdigest()[:16]
+
+
+def sent_time(raw):
+    """머리글의 보낸 시각(epoch 초). 없거나 읽을 수 없으면 None."""
+    try:
+        return email.utils.parsedate_to_datetime(str(_headers(raw)["Date"])).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def friendly_error(exc):
@@ -187,9 +254,24 @@ class SourceMailbox:
         # "n:*"는 메일이 없으면 마지막 메일을 돌려주므로 한 번 더 거른다.
         return [u for u in self._search(f"UID {int(last_uid) + 1}:*") if u > last_uid]
 
+    def first_uid_since(self, when):
+        """그 시각(epoch 초)이 든 날의 전날부터 받은 메일 중 가장 작은 UID. 없으면 None."""
+        t = time.gmtime(when - 86400)  # SINCE는 날짜 단위이고 시간대가 달라 하루 넉넉히 잡는다
+        month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[t.tm_mon - 1]
+        uids = self._search(f"SINCE {t.tm_mday}-{month}-{t.tm_year}")
+        return uids[0] if uids else None
+
     def fetch(self, uid):
         """(원본 바이트, 받은 시각) 또는 메일이 사라졌으면 None."""
-        typ, data = self.conn.uid("FETCH", str(uid), "(INTERNALDATE BODY.PEEK[])")
+        return self._fetch(uid, "BODY.PEEK[]")
+
+    def fetch_head(self, uid):
+        """본문 없이 (날짜 머리글, 받은 시각)만. 메일이 사라졌으면 None."""
+        return self._fetch(uid, "BODY.PEEK[HEADER.FIELDS (DATE)]")
+
+    def _fetch(self, uid, what):
+        typ, data = self.conn.uid("FETCH", str(uid), f"(INTERNALDATE {what})")
         if typ != "OK":
             raise MailError(f"메일(UID {uid})을 읽지 못했습니다.")
         raw, when = None, None
@@ -222,7 +304,24 @@ class GmailImapDeliverer:
     def deliver(self, raw, when):
         typ, data = self.conn.append("INBOX", None, when, raw)
         if typ != "OK":
-            raise MailError(f"Gmail에 넣지 못했습니다: {data}")
+            raise append_error(data)
+
+    def contains(self, raw):
+        """이 메일이 Gmail 전체보관함(못 찾으면 받은편지함)에 이미 있으면 True."""
+        mid = message_id(raw)
+        if not re.fullmatch(r"[!-~]+", mid) or '"' in mid or "\\" in mid:
+            return False  # 번호가 없거나 검색할 수 없는 모양
+        box = '"INBOX"'
+        typ, data = self.conn.list()
+        for line in (data or []) if typ == "OK" else []:
+            m = re.match(rb'\(([^)]*)\) (?:"[^"]*"|NIL) (.+)$', line) if isinstance(line, bytes) else None
+            if m and b"\\all" in m.group(1).lower().split():
+                box = m.group(2).decode("ascii", "replace")
+        typ, _ = self.conn.select(box, readonly=True)
+        if typ != "OK":
+            return False
+        typ, data = self.conn.uid("SEARCH", None, "X-GM-RAW", f'"rfc822msgid:{mid}"')
+        return typ == "OK" and bool((data[0] or b"").split())
 
     def close(self):
         if self.conn is not None:
@@ -291,19 +390,32 @@ class GmailApiDeliverer:
         self.service = build("gmail", "v1", credentials=creds, cache_discovery=False)
 
     def deliver(self, raw, when):
+        import httplib2
+        from google.auth.exceptions import GoogleAuthError, RefreshError
+        from googleapiclient.errors import HttpError
         from googleapiclient.http import MediaIoBaseUpload
 
         media = MediaIoBaseUpload(
             io.BytesIO(raw), mimetype="message/rfc822", resumable=len(raw) > 5 * 1024 * 1024
         )
-        self.service.users().messages().import_(
-            userId="me",
-            body={"labelIds": ["INBOX", "UNREAD"]},
-            media_body=media,
-            internalDateSource="dateHeader",
-            neverMarkSpam=False,
-            processForCalendar=False,
-        ).execute()
+        try:
+            self.service.users().messages().import_(
+                userId="me",
+                body={"labelIds": ["INBOX", "UNREAD"]},
+                media_body=media,
+                internalDateSource="dateHeader",
+                neverMarkSpam=False,
+                processForCalendar=False,
+            ).execute()
+        except HttpError as exc:
+            raise api_error(int(exc.resp.status), str(exc)) from exc
+        except RefreshError as exc:
+            raise NeedLogin("Google 로그인이 만료되었습니다. 설정에서 다시 로그인해 주세요.") from exc
+        except (GoogleAuthError, httplib2.HttpLib2Error) as exc:
+            raise ConnectionError(str(exc)) from exc
+
+    def contains(self, raw):
+        return False  # 메일을 넣기만 하는 권한이라 Gmail을 검색할 수 없다
 
     def close(self):
         self.service = None

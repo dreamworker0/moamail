@@ -2,13 +2,18 @@
 import imaplib
 import logging
 import threading
+import time
 from dataclasses import dataclass, field
 
 from . import mail, storage
 
 log = logging.getLogger("mailfetcher")
 
-MAX_FAILS = 3  # 같은 메일이 이 횟수만큼 연속 실패하면 건너뛴다
+MAX_FAILS = 3  # Gmail이 같은 메일을 이 횟수만큼 거절하면 건너뛴다
+MAX_TEMP_FAILS = 144  # Gmail 서버 오류는 훨씬 오래 기다린다(10분 간격이면 하루)
+SEEN_LIMIT = 500  # 번호 체계가 바뀔 때 중복을 거르려고 기억하는 최근 메일 수
+RECOVER_MARGIN = 3600  # 마지막 확인 시각보다 이만큼 앞부터 다시 살핀다(시계 차이 대비)
+LATE_MARGIN = 2 * 86400  # 보낸 시각이 이보다 더 오래되면 옛 메일로 본다
 
 
 @dataclass
@@ -70,7 +75,11 @@ class SyncEngine:
         d = deliverers.get(dest["id"])
         if d is None:
             d = self.deliverer_factory(dest)
-            d.open()
+            try:
+                d.open()
+            except Exception:
+                d.close()
+                raise
             deliverers[dest["id"]] = d
         return d
 
@@ -82,46 +91,109 @@ class SyncEngine:
         if not password:
             raise mail.MailError("앱 비밀번호가 없습니다. 설정에서 입력해 주세요.")
 
+        started = time.time()
         with self.source_factory(
             src["host"], src.get("port", 993), src["user"], password, src.get("folder") or "INBOX"
         ) as mb:
             st = state.get(src["id"])
-            if st is None or st.get("uidvalidity") != mb.uidvalidity:
-                if st is None and src.get("initial") == "all":
-                    last = 0
-                else:
-                    last = mb.max_uid()
-                if st is not None:
-                    log.warning("[%s] 메일함 번호 체계가 바뀌어 지금부터 다시 시작합니다.", res.name)
+            if st is None:
+                last = 0 if src.get("initial") == "all" else mb.max_uid()
                 st = {"uidvalidity": mb.uidvalidity, "last_uid": last, "fails": {}}
                 state[src["id"]] = st
+                storage.save_state(state)
+            elif st.get("uidvalidity") != mb.uidvalidity:
+                self._renumber(mb, st, res)
                 storage.save_state(state)
 
             for uid in mb.uids_after(st["last_uid"]):
                 if stop_event is not None and stop_event.is_set():
-                    break
-                item = mb.fetch(uid)
-                if item is not None:
-                    raw, when = item
-                    try:
-                        self._get_deliverer(dest, deliverers).deliver(raw, when)
-                    except Exception as exc:
-                        broken = deliverers.pop(dest["id"], None)  # 다음엔 새로 연결
-                        if broken is not None:
-                            broken.close()
-                        if isinstance(exc, (mail.NeedLogin, OSError, imaplib.IMAP4.abort)):
-                            raise  # 로그인·네트워크 문제는 메일 탓이 아니니 다음에 다시 시도
-                        fails = st.setdefault("fails", {})
-                        n = fails.get(str(uid), 0) + 1
-                        fails[str(uid)] = n
-                        storage.save_state(state)
-                        if n < MAX_FAILS:
-                            raise
-                        log.error("[%s] 메일(UID %s)을 %d번 넣지 못해 건너뜁니다: %s",
-                                  res.name, uid, n, mail.friendly_error(exc))
-                        res.error = "메일 1통을 넣지 못해 건너뛰었습니다. 기록을 확인하세요."
-                    else:
-                        res.copied += 1
+                    return
+                recovering = uid <= st.get("recover_to", 0)
+                if not (recovering and self._is_old(mb, uid, st["recover_from"])):
+                    item = mb.fetch(uid)
+                    if item is not None and not (
+                            recovering and mail.message_key(item[0]) in st.get("seen", [])):
+                        self._copy(uid, item, dest, deliverers, state, st, res)
                 st["last_uid"] = uid
-                st.get("fails", {}).pop(str(uid), None)
                 storage.save_state(state)
+
+            st["checked_at"] = started
+            st.pop("recover_from", None)
+            st.pop("recover_to", None)
+            storage.save_state(state)
+
+    @staticmethod
+    def _renumber(mb, st, res):
+        """메일함 번호 체계가 바뀌었을 때: 마지막 확인 뒤에 온 메일만 다시 살피도록 위치를 정한다."""
+        last = top = mb.max_uid()
+        since = st.get("checked_at")
+        if since is not None:
+            since -= RECOVER_MARGIN
+            try:
+                first = mb.first_uid_since(since)
+            except imaplib.IMAP4.abort:
+                raise
+            except (mail.MailError, imaplib.IMAP4.error):
+                since = None  # 날짜로 찾지 못하는 서버
+            else:
+                if first is not None:
+                    last = first - 1
+        st.update(uidvalidity=mb.uidvalidity, last_uid=last, fails={})
+        if since is None:
+            log.warning("[%s] 메일함 번호 체계가 바뀌어 지금부터 다시 시작합니다.", res.name)
+        else:
+            st.update(recover_from=since, recover_to=top)
+            log.warning("[%s] 메일함 번호 체계가 바뀌어 마지막 확인 뒤에 온 메일을 다시 찾습니다.", res.name)
+
+    @staticmethod
+    def _is_old(mb, uid, since):
+        """마지막 확인 전에 온 메일인지. 서버가 받은 시각을 새로 매겼을 수 있어 보낸 시각도 본다."""
+        head = mb.fetch_head(uid)
+        if head is None:
+            return True
+        raw, when = head
+        if when is not None and time.mktime(when) < since:
+            return True
+        sent = mail.sent_time(raw)
+        return sent is not None and sent < since - LATE_MARGIN
+
+    def _copy(self, uid, item, dest, deliverers, state, st, res):
+        """메일 한 통을 넣는다. 나중에 다시 시도해야 하면 예외를 내고, 건너뛸 메일이면 그냥 돌아온다."""
+        raw, when = item
+        key = mail.message_key(raw)
+        # Gmail 연결·로그인 실패는 메일 탓이 아니므로 횟수를 세지 않고 그대로 알린다
+        deliverer = self._get_deliverer(dest, deliverers)
+        try:
+            # 지난번에 넣다가 결과를 듣지 못한 메일이면 이미 들어갔는지 먼저 확인한다
+            if st.get("pending") == key and deliverer.contains(raw):
+                log.info("[%s] 이미 Gmail에 있는 메일이라 다시 넣지 않습니다.", res.name)
+            else:
+                st["pending"] = key
+                storage.save_state(state)
+                deliverer.deliver(raw, when)
+                res.copied += 1
+        except Exception as exc:
+            deliverers.pop(dest["id"], None)  # 다음엔 새로 연결
+            deliverer.close()
+            if isinstance(exc, (OSError, imaplib.IMAP4.abort)):
+                raise  # 들어갔는지 알 수 없으니 pending을 남겨 둔다
+            if not isinstance(exc, mail.DeliveryTemporary):
+                st.pop("pending", None)  # Gmail이 분명히 거절했다
+            if isinstance(exc, (mail.NeedLogin, mail.DeliveryBlocked)):
+                storage.save_state(state)
+                raise
+            temporary = isinstance(exc, mail.DeliveryTemporary)
+            fails = st.setdefault("fails", {})
+            name, limit = (f"t{uid}", MAX_TEMP_FAILS) if temporary else (str(uid), MAX_FAILS)
+            n = fails[name] = fails.get(name, 0) + 1
+            storage.save_state(state)
+            if n < limit:
+                raise
+            log.error("[%s] 메일(UID %s)을 %d번 넣지 못해 건너뜁니다: %s",
+                      res.name, uid, n, mail.friendly_error(exc))
+            res.error = "메일 1통을 넣지 못해 건너뛰었습니다. 기록을 확인하세요."
+        else:
+            st["seen"] = (st.get("seen", []) + [key])[-SEEN_LIMIT:]
+        st.pop("pending", None)
+        for name in (str(uid), f"t{uid}"):
+            st.get("fails", {}).pop(name, None)

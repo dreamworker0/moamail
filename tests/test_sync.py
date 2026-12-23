@@ -1,9 +1,12 @@
 """가짜 IMAP 서버로 동기화 동작을 점검한다. 실행: python -m unittest discover tests"""
+import calendar
+import email.utils
 import imaplib
 import os
 import shutil
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -39,17 +42,35 @@ class FakeServerMailbox:
 
     def select(self, mailbox, readonly=False):
         assert readonly is True, "원본 메일함은 읽기 전용으로 열어야 한다"
+        if "appended" in self.srv:  # Gmail
+            self.srv["selected"] = mailbox
+            return "OK", [b"1"]
         self.untagged["UIDVALIDITY"] = [str(self.srv["uidvalidity"]).encode()]
         return "OK", [str(len(self.srv["msgs"])).encode()]
 
     def response(self, code):
         return code, self.untagged.pop(code, [None])
 
+    def list(self):
+        return "OK", [b'(\\HasNoChildren) "/" "INBOX"',
+                      b'(\\All \\HasNoChildren) "/" "[Gmail]/&yATMtLz0rQDVaA-"']
+
     def uid(self, cmd, *args):
+        if "appended" in self.srv:
+            assert args[1] == "X-GM-RAW"
+            mid = args[2].strip('"').removeprefix("rfc822msgid:").encode()
+            hit = any(mid in m for _, _, m in self.srv["appended"])
+            return "OK", [b"1" if hit else b""]
         msgs = self.srv["msgs"]
+        dates = self.srv.get("dates", {})
         if cmd == "SEARCH":
             crit = args[1]
             uids = sorted(msgs)
+            if crit.startswith("SINCE "):
+                if self.srv.get("no_since"):
+                    raise imaplib.IMAP4.error("BAD SINCE")
+                lo = calendar.timegm(time.strptime(crit[6:], "%d-%b-%Y"))
+                uids = [u for u in uids if dates[u] >= lo]
             if crit.startswith("UID "):
                 lo = int(crit[4:].split(":")[0])
                 sel = [u for u in uids if u >= lo]
@@ -62,15 +83,20 @@ class FakeServerMailbox:
             if u not in msgs:
                 return "OK", [None]
             raw = msgs[u]
-            meta = (f'1 (UID {u} INTERNALDATE "15-Dec-2026 09:30:00 +0900" '
+            when = imaplib.Time2Internaldate(dates[u]) if u in dates else '"15-Dec-2026 09:30:00 +0900"'
+            meta = (f"1 (UID {u} INTERNALDATE {when} "
                     f"BODY[] {{{len(raw)}}}").encode()
             return "OK", [(meta, raw), b")"]
         raise AssertionError(cmd)
 
     def append(self, mailbox, flags, date_time, message):
         if self.srv.get("fail_append"):
-            return "NO", [b"too big"]
+            return "NO", [self.srv.get("reason", b"too big")]
+        if self.srv.pop("drop_before", False):
+            raise ConnectionResetError("reset")
         self.srv["appended"].append((mailbox, date_time, message))
+        if self.srv.pop("drop_after", False):  # 받아 놓고 대답 전에 끊김
+            raise TimeoutError("timed out")
         return "OK", [b"APPEND completed"]
 
     def logout(self):
@@ -79,6 +105,10 @@ class FakeServerMailbox:
 
 def msg(n):
     return f"From: a@naver.com\r\nSubject: test {n}\r\n\r\nbody {n}\r\n".encode()
+
+
+def dated(n, when):
+    return (f"Message-ID: <m{n}@naver.com>\r\nDate: {email.utils.formatdate(when)}\r\n").encode() + msg(n)
 
 
 class SyncTest(unittest.TestCase):
@@ -94,6 +124,7 @@ class SyncTest(unittest.TestCase):
         self.patches = [
             mock.patch.object(imaplib, "IMAP4_SSL", FakeServerMailbox),
             mock.patch.object(storage, "get_secret", fake_get_secret),
+            mock.patch.object(engine, "MAX_TEMP_FAILS", 6, create=True),  # 144번을 다 돌리면 느리다
         ]
         for p in self.patches:
             p.start()
@@ -172,11 +203,105 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(r.copied, 1)
         self.assertEqual(self.gmail[-1][2], msg(4))
 
-    def test_uidvalidity_change_restarts_from_now(self):
+    def fail_many(self, reason, times):
+        """새 메일(UID 3)이 온 상태에서 Gmail이 같은 이유로 여러 번 거절한다."""
+        self.run_sync()
+        srv = FakeServerMailbox.servers
+        srv["imap.naver.com"]["msgs"][3] = msg(3)
+        srv["imap.gmail.com"].update(fail_append=True, reason=reason)
+        for _ in range(times):
+            r = self.run_sync()
+        srv["imap.gmail.com"]["fail_append"] = False
+        return r
+
+    def test_full_gmail_never_skips_mail(self):
+        r = self.fail_many(b"[OVERQUOTA] Account is over quota", engine.MAX_TEMP_FAILS + 1)
+        self.assertIn("저장 공간", r.errors[0])
+        self.assertEqual(self.run_sync().copied, 1)
+
+    def test_temporary_error_waits_long_before_skip(self):
+        self.fail_many(b"[UNAVAILABLE] Temporary System Error", engine.MAX_TEMP_FAILS - 1)
+        self.assertEqual(self.run_sync().copied, 1)
+
+    def test_temporary_error_does_not_block_forever(self):
+        r = self.fail_many(b"[UNAVAILABLE] Temporary System Error", engine.MAX_TEMP_FAILS)
+        self.assertIn("건너뛰었습니다", r.errors[0])
+
+    def test_wrong_gmail_password_never_skips_mail(self):
+        self.run_sync()
+        FakeServerMailbox.servers["imap.naver.com"]["msgs"][3] = msg(3)
+        SECRETS["dst:g1"] = "revoked"
+        for _ in range(engine.MAX_FAILS + 1):
+            self.assertIn("로그인 실패", self.run_sync().errors[0])
+        SECRETS["dst:g1"] = "gmailapppw"
+        self.assertEqual(self.run_sync().copied, 1)
+
+    def test_lost_reply_does_not_duplicate(self):
+        self.run_sync()
+        self.gmail.clear()
+        srv = FakeServerMailbox.servers
+        srv["imap.naver.com"]["msgs"][3] = dated(3, time.time())
+        srv["imap.gmail.com"]["drop_after"] = True
+        self.assertTrue(self.run_sync().errors)
+        r = self.run_sync()
+        self.assertEqual((r.errors, r.copied, len(self.gmail)), ([], 0, 1))
+        self.assertIn("&yATMtLz0rQDVaA-", srv["imap.gmail.com"]["selected"])  # 전체보관함에서 찾는다
+
+    def test_dropped_before_delivery_is_sent_again(self):
+        self.run_sync()
+        self.gmail.clear()
+        srv = FakeServerMailbox.servers
+        srv["imap.naver.com"]["msgs"][3] = dated(3, time.time())
+        srv["imap.gmail.com"]["drop_before"] = True
+        self.assertTrue(self.run_sync().errors)
+        self.assertEqual(self.run_sync().copied, 1)
+
+    def renumber(self, **extra):
+        """옛 메일과 이미 넣은 메일이 있는 상태에서 새 메일이 오고 번호 체계가 바뀐다."""
+        now = time.time()
+        srv = FakeServerMailbox.servers["imap.naver.com"]
+        old, done, new = dated(1, now - 30 * 86400), dated(2, now), dated(3, now)
+        srv.update(msgs={1: old}, dates={1: now - 30 * 86400})
+        self.run_sync()
+        srv["msgs"][2], srv["dates"][2] = done, now
+        self.assertEqual(self.run_sync().copied, 1)
+        self.gmail.clear()
+        srv.update(uidvalidity=8, msgs={11: old, 12: done, 13: new},
+                   dates={11: now - 30 * 86400, 12: now, 13: now})
+        srv.update(extra)
+        return new
+
+    def test_uidvalidity_change_recovers_only_missed_mail(self):
+        new = self.renumber()
+        self.assertEqual(self.run_sync().copied, 1)
+        self.assertEqual([m for _, _, m in self.gmail], [new])
+        self.assertEqual(self.run_sync().copied, 0)
+
+    def test_uidvalidity_change_with_reset_dates(self):
+        now = time.time()  # 서버를 옮기며 받은 시각이 모두 지금으로 바뀐 경우
+        new = self.renumber(dates={11: now, 12: now, 13: now})
+        self.run_sync()
+        self.assertEqual([m for _, _, m in self.gmail], [new])
+
+    def test_uidvalidity_recovery_continues_after_error(self):
+        new = self.renumber()
+        FakeServerMailbox.servers["imap.gmail.com"].update(fail_append=True, reason=b"[OVERQUOTA]")
+        self.assertTrue(self.run_sync().errors)
+        FakeServerMailbox.servers["imap.gmail.com"]["fail_append"] = False
+        self.run_sync()
+        self.assertEqual([m for _, _, m in self.gmail], [new])
+
+    def test_uidvalidity_change_without_date_search(self):
+        self.renumber(no_since=True)
+        r = self.run_sync()
+        self.assertEqual((r.errors, r.copied), ([], 0))
+
+    def test_uidvalidity_change_ignores_old_mail(self):
         self.run_sync()
         srv = FakeServerMailbox.servers["imap.daum.net"]
         srv["uidvalidity"] = 10
         srv["msgs"] = {1: msg(1), 2: msg(2)}
+        srv["dates"] = {1: time.time() - 30 * 86400, 2: time.time() - 20 * 86400}
         self.gmail.clear()
         r = self.run_sync()
         self.assertEqual(r.copied, 0)  # 번호가 바뀌어도 옛 메일을 중복으로 넣지 않는다
@@ -189,6 +314,30 @@ class SyncTest(unittest.TestCase):
     def test_gmail_app_password_spaces_removed(self):
         self.run_sync()
         self.assertEqual(len(self.gmail), 1)  # "gmai lapp pw" → 공백 제거 후 로그인 성공
+
+
+class ApiErrorTest(unittest.TestCase):
+    """Gmail API(Google 로그인 방식) 오류를 IMAP과 같은 기준으로 나누는지."""
+
+    def deliver(self, status):
+        import httplib2
+        from googleapiclient.errors import HttpError
+        d = mail.GmailApiDeliverer("g1")
+        d.service = mock.MagicMock()
+        call = d.service.users.return_value.messages.return_value.import_.return_value
+        call.execute.side_effect = (HttpError(httplib2.Response({"status": status}), b"{}")
+                                    if status else httplib2.ServerNotFoundError("dns"))
+        d.deliver(msg(1), None)
+
+    def test_kinds(self):
+        for status, kind in ((401, mail.NeedLogin), (403, mail.DeliveryBlocked),
+                             (429, mail.DeliveryBlocked), (503, mail.DeliveryTemporary),
+                             (None, OSError)):
+            with self.subTest(status), self.assertRaises(kind):
+                self.deliver(status)
+        with self.assertRaises(mail.MailError) as cm:
+            self.deliver(400)
+        self.assertIs(type(cm.exception), mail.MailError)  # 메일 탓
 
 
 class Utf7Test(unittest.TestCase):
